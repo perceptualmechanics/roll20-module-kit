@@ -16,8 +16,8 @@ python3 kit.py demo                    # the sample module, end to end, offline:
 
 1. **Make a module.** `python3 kit.py new modules/my-module --title "My Module" --command mymod`, then edit `module.json` and the Markdown. (Or copy `modules/lantern-mill`, the sample.)
 2. **Build it.** `python3 kit.py build modules/my-module` writes `out/payload.json` and two Mod scripts. The first time in a campaign: paste `out/mymod_build.js` and `out/mymod_encounters.js` into the campaign's Mod (API) Scripts page and type `!mymod-build` in chat as GM. That creates the handouts, pages, characters and tokens.
-3. **Dry-run it.** Open your campaign's editor, paste `js/apply.js` into the browser console and choose `out/payload.json` in the picker at the top left. It downloads `state.json` (what your campaign holds now) and changes nothing. Then `python3 kit.py plan modules/my-module --state state.json` prints every handout and bio that would change, with its old hash, new hash and a diff. It also writes `out/plan.json`.
-4. **Apply it.** Read the dry run. Paste `js/apply.js` again and choose `out/plan.json`. It changes only items whose stored text still has the old hash, makes the plan's small replacements, and reads each one back.
+3. **Dry-run it.** Open your campaign's editor, paste `js/apply.js` into the browser console and choose `out/payload.json` in the picker at the top left. It downloads `state.json` (what your campaign holds now) and changes nothing. Then `python3 kit.py plan modules/my-module --state state.json` prints every handout and bio that would change, with its old hash, new hash and a diff, and every placed token that would change, with its old and new values. It also writes `out/plan.json`.
+4. **Apply it.** Read the dry run. Paste `js/apply.js` again and choose `out/plan.json`. It changes only items whose stored text still has the old hash, makes the plan's small replacements, and reads each one back. Placed tokens change only as the dry run listed them, and never lose their current HP.
 5. **Verify it.** Take a fresh snapshot (choose `out/payload.json` again), then run `python3 kit.py verify modules/my-module --state state.json`. Every item should match the payload's hash.
 
 `python3 kit.py check modules/my-module` tells you whether `out/` is still what your sources build. `python3 kit.py test` runs every test.
@@ -48,7 +48,7 @@ Mod scripts need a Roll20 subscription that includes them (Pro at the time of wr
 | `simulate DIR --state S [--plan P] [--out A] [--dry]` | The apply, offline, against a fake stored-state file. It mirrors `apply.js` step for step (the Node test proves they agree). |
 | `verify DIR --state S` | Checks that every stored item's hash is the payload's |
 | `demo [DIR]` | Runs build, check, plan, simulate and verify on the sample (or `DIR`) using its fake state file |
-| `test` | Runs every test, including the three plants |
+| `test` | Runs every test, including the six plants |
 
 ### module.json
 
@@ -57,7 +57,7 @@ Every name, page, campaign and path lives here. The kit itself knows no adventur
 | Key | Meaning |
 |---|---|
 | `title`, `command` | The module's name and its chat command (`!<command>-build`, `!<command>`); lower-case letters and digits only |
-| `campaign` | Optional campaign number. If set, `apply.js` refuses to run in any other campaign. |
+| `campaign` | Optional campaign number. If set, `apply.js` refuses to run in any other campaign, or where it can't read the page's campaign number. |
 | `images` | Key → Roll20 library path (the part after `image_base`), or a full URL. `UPLOAD:path/to/file.png` marks art you haven't uploaded yet: the builder skips it and says so. |
 | `gm_script` | `{name, source}`: the GM script handout, made from a whole Markdown file |
 | `handouts` | `[{name, source, section?, players}]`. `section` (e.g. `"### The Wisps"`) takes only the text under that heading. |
@@ -70,16 +70,16 @@ Every name, page, campaign and path lives here. The kit itself knows no adventur
 ### The fingerprints, the dry run and the apply
 
 - **Fingerprint**: the SHA-256 of the text exactly as stored (UTF-8). The same function runs in Python and in the browser.
-- **Snapshot** (`state.json`): the notes of the handouts the payload names, and the bio, avatar and default-token bars of the characters it names. Nothing else is read.
-- **Plan**: for each item, its status (`change`, `same` or `missing`), the old hash, the new hash and the replacements. A replacement is `{old, new}`. Replacements are applied in order, and each `old` must appear exactly once in the text at the moment it is applied (overlapping matches count). The planner keeps them small: just the changed span plus enough context to be unique, at least 16 characters.
-- **Apply**, for each item:
+- **Snapshot** (`state.json`): the notes of the handouts the payload names, the bio, avatar and default-token bars of the characters it names, and each token placed for those characters on any page (its page, its current and max HP, AC and image). Nothing else is read. A text that can't be read stops the snapshot with an error; it is never recorded as empty.
+- **Plan**: for each item, its status (`change`, `same` or `missing`), the old hash, the new hash and the replacements. For each placed token, its old and new max HP, AC and image, and its current HP, which the apply leaves alone. A replacement is `{old, new}`. Replacements are applied in order, and each `old` must appear exactly once in the text at the moment it is applied (overlapping matches count). The planner keeps them small: just the changed span plus enough context to be unique, at least 16 characters.
+- **Apply**: everything is read before anything is written, so a read that fails stops the run with nothing written. Then, for each item:
   1. The live hash must be the plan's old hash. If not, the item is `STALE`: it changed in Roll20 after the dry run, so it is skipped.
   2. The replacements are applied. If any `old` doesn't appear exactly once, the item is `REFUSED` and nothing is written.
   3. The result must have the plan's new hash. If not, the item is `REFUSED`.
   4. The text is written, read back and hashed again. If the read-back hash differs, the item is `MISMATCH`: the campaign stored something other than what was sent.
   
-  An item that already has the new hash is reported as `already`. Missing handouts or characters are reported and never created. Then come avatars, default tokens and every placed token that represents a payload character: HP on bar 1, AC on bar 2, and the payload's image.
-- **Verify**: a fresh snapshot against the payload. `OK` means the stored hash is the payload's.
+  An item that already has the new hash is reported as `already`. Missing handouts or characters are reported and never created. Then come avatars and default tokens (HP on bar 1, AC on bar 2, and the payload's image), and the placed tokens the plan lists. A placed token gets the payload's max HP, AC and image only if it still holds the plan's old ones; otherwise it is `STALE` and left alone. Its current HP is the game's and is never changed. A token placed after the snapshot isn't in the plan and isn't touched.
+- **Verify**: a fresh snapshot against the payload. `OK` means the stored hash is the payload's; a default or placed token whose bars or image differ from the payload is a `MISMATCH`.
 
 ### Tests and plants
 
@@ -88,14 +88,17 @@ Every name, page, campaign and path lives here. The kit itself knows no adventur
 - the sample end to end;
 - a property test of the replacement planner;
 - `js/apply.js` itself in Node against a fake campaign, checked against the Python mirror;
-- three planted faults, each of which must be caught:
+- six planted faults, each of which must be caught:
   - **stale section**: a section edited in the campaign after the dry run is refused as `STALE`, and verify flags it. In the other form, a source section edited after the build makes `check` report the payload `STALE` and name the handout.
   - **replacement appears twice**: a plan whose `old` text appears twice is `REFUSED`, and nothing is written.
   - **hash mismatch after apply**: a store that changes what it is given (here, `<strong>` rewritten to `<b>`) is caught as `MISMATCH` by the read-back, and again by verify.
+  - **stale placed token**: a placed token's AC changed in the campaign after the dry run is `STALE` and left alone, and verify flags it.
+  - **unreadable campaign**: an editor whose blob reader throws, or has none, stops the snapshot and the apply with an error and nothing written, even when the failing read comes after the texts were read.
+  - **unknown campaign**: a file for one campaign refuses to run where the page's campaign number can't be read, or is another.
 
 ### The sample
 
-`modules/lantern-mill` is a short placeholder adventure written for this kit: two scenes, three PCs, one map and one encounter. `draw_map.py` draws its map with the kit's standard-library PNG painter. `make_fake_state.py` writes `fake_state.json`, a pretend campaign built from an older draft, so the demo's dry run has three changes to show. Its token art is marked `UPLOAD:` because it doesn't exist yet. Draw or upload your own.
+`modules/lantern-mill` is a short placeholder adventure written for this kit: two scenes, three PCs, one map and one encounter. `draw_map.py` draws its map with the kit's standard-library PNG painter. `make_fake_state.py` writes `fake_state.json`, a pretend campaign built from an older draft, so the demo's dry run has three text changes and one placed token to show. Corla's placed token is wounded, and the apply raises her max HP while leaving her current HP alone. Its token art is marked `UPLOAD:` because it doesn't exist yet. Draw or upload your own.
 
 ### Roll20's Terms of Service
 

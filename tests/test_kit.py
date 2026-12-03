@@ -4,10 +4,12 @@
   TestEdits           the minimal replacements always reach the new text, each `old` unique when applied
   TestSampleEndToEnd  the sample module: generate, check, dry run, simulated apply, verify, and a second dry run that
                       finds nothing left to do
-  TestPlants          the three planted faults, each caught: a stale section, a replacement that appears twice, and a
-                      hash mismatch after apply (plus the stale-payload form of a stale section)
-  TestApplyJs         js/apply.js itself, in Node against a fake campaign, agrees with the Python mirror on the sample
-                      and catches the same plants (skipped when Node is not installed)
+  TestPlants          the planted faults, each caught: a stale section, a replacement that appears twice, a hash
+                      mismatch after apply (plus the stale-payload form of a stale section), a stale placed token and a
+                      campaign that can't be read
+  TestApplyJs         js/apply.js itself, in Node against a fake campaign: its snapshot and apply agree with the Python
+                      mirror on the sample, it catches the same plants, and it refuses a campaign it can't identify
+                      (skipped when Node is not installed)
 """
 import copy
 import json
@@ -29,6 +31,16 @@ from r20kit.module import Module, sha256_text        # noqa: E402
 
 SAMPLE = os.path.join(ROOT, 'modules', 'lantern-mill')
 NODE = shutil.which('node')
+CORLA = 'Corla Fennick (Ranger 3, Hunter)'
+
+
+def placed(state, name):
+    return next(t for t in state['placed'] if t['character'] == name)
+
+
+def held(state):
+    """What a campaign holds, without when it was read."""
+    return {k: state[k] for k in ('handouts', 'characters', 'placed')}
 
 
 def sample_copy():
@@ -97,9 +109,27 @@ class TestSampleEndToEnd(unittest.TestCase):
         self.assertEqual(P.bad(rep), [])
         self.assertTrue(all(r['status'] in ('applied', 'already') for r in rep['items']))
         self.assertTrue(all(r[0] == 'OK' for r in P.verify(self.payload, store.state)))
+        corla = placed(store.state, CORLA)
+        self.assertEqual((corla['bar1_value'], corla['bar1_max']), (19, 27))    # her wounds stay; her max HP is the payload's
         again = P.make_plan(self.payload, store.state)
         self.assertTrue(all(it['status'] == 'same' for it in again['items']))
         self.assertFalse(any(t['defaulttoken'] is True or t['avatar'] is True for t in again['tokens']))
+        self.assertTrue(all(p['status'] == 'same' for p in again['placed']))
+
+    def test_dry_run_lists_placed_tokens(self):
+        moves = [p for p in self.plan['placed'] if p['status'] == 'change']
+        self.assertEqual([(p['character'], p['old']['bar1_max'], p['new']['bar1_max'], p['hp']) for p in moves], [(CORLA, 24, 27, 19)])
+        self.assertTrue(all('bar1_value' not in p['new'] for p in self.plan['placed']))
+        text = P.describe(self.plan, self.payload, self.state)
+        self.assertIn('PLACED   %s on "1 · The Mill Yard" (token %s): bar1_max 24 -> 27; current HP 19 left alone' % (CORLA, moves[0]['id']), text)
+
+    def test_wounds_after_the_dry_run_are_kept(self):
+        hurt = copy.deepcopy(self.state)
+        placed(hurt, CORLA)['bar1_value'] = 12      # she takes another hit between the dry run and the apply
+        store = P.FakeStore(hurt)
+        rep = P.simulate(self.plan, store)
+        self.assertEqual([r['status'] for r in rep['placed']], ['applied'])
+        self.assertEqual((placed(store.state, CORLA)['bar1_value'], placed(store.state, CORLA)['bar1_max']), (12, 27))
 
     def test_dry_run_changes_nothing(self):
         store = P.FakeStore(self.state)
@@ -174,6 +204,24 @@ class TestPlants(unittest.TestCase):
         rows = P.verify(self.payload, store.state)
         self.assertIn('MISMATCH', [r[0] for r in rows])
 
+    def test_plant_stale_placed_token(self):
+        """Plant 4: a placed token's AC is changed in the campaign after the dry run. The apply leaves it alone, and verify flags it."""
+        drifted = copy.deepcopy(self.state)
+        placed(drifted, CORLA)['bar2_value'] = 17
+        store = P.FakeStore(drifted)
+        rep = P.simulate(self.plan, store)
+        self.assertEqual([r['status'] for r in rep['placed']], ['STALE'])
+        self.assertEqual(store.state['placed'], drifted['placed'])                       # untouched
+        self.assertIn(rep['placed'][0], P.bad(rep))
+        self.assertIn('MISMATCH', [r[0] for r in P.verify(self.payload, store.state) if r[1].startswith('placed')])
+
+    def test_plant_unreadable_campaign(self):
+        """Plant 5: the campaign's texts can't be read. The apply stops with an error and writes nothing."""
+        store = P.FakeStore(self.state, unreadable=True)
+        with self.assertRaises(P.ReadError):
+            P.simulate(self.plan, store)
+        self.assertEqual(store.state, self.state)
+
 
 @unittest.skipUnless(NODE, 'Node is not installed: js/apply.js runs only in the browser here')
 class TestApplyJs(unittest.TestCase):
@@ -183,38 +231,48 @@ class TestApplyJs(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_js(self, plan, state, mode=''):
-        pp, sp = os.path.join(self.tmp, 'plan.json'), os.path.join(self.tmp, 'state.json')
-        P.save(pp, plan)
+    def run_js(self, cmd, obj, state, *flags):
+        fp, sp = os.path.join(self.tmp, 'file.json'), os.path.join(self.tmp, 'state.json')
+        P.save(fp, obj)
         P.save(sp, state)
-        r = subprocess.run([NODE, os.path.join(HERE, 'apply_js_harness.js'), pp, sp] + ([mode] if mode else []),
+        r = subprocess.run([NODE, os.path.join(HERE, 'apply_js_harness.js'), cmd, fp, sp] + list(flags),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
+    def test_snapshot_agrees_with_the_campaign(self):
+        st = copy.deepcopy(self.state)
+        st['handouts']["The Miller's Notice"]['notes'] = ''         # really empty: reads as empty, not as an error
+        out = self.run_js('snapshot', self.payload, st)
+        self.assertIsNone(out['error'])
+        snap = out['snapshot']
+        self.assertEqual(held(snap), held(st))
+
     def test_agrees_with_python(self):
-        out = self.run_js(self.plan, self.state)
+        out = self.run_js('apply', self.plan, self.state)
+        self.assertIsNone(out['error'])
         store = P.FakeStore(self.state)
         py = P.simulate(self.plan, store)
         self.assertEqual([r['status'] for r in out['report']['items']], [r['status'] for r in py['items']])
+        self.assertEqual([r['status'] for r in out['report']['placed']], [r['status'] for r in py['placed']])
         for kind in ('handouts', 'characters'):
             for name, v in store.state[kind].items():
                 self.assertEqual(out['state'][kind][name], v, name)
+        self.assertEqual(out['state']['placed'], store.state['placed'])
         self.assertTrue(all(r[0] == 'OK' for r in P.verify(self.payload, out['state'])))
-        corla = next(t for t in out['placed'] if t['name'].startswith('Corla'))
-        self.assertEqual(corla['bar1_value'], 27)       # the placed token was updated too
+        corla = placed(out['state'], CORLA)
+        self.assertEqual((corla['bar1_value'], corla['bar1_max']), (19, 27))   # current HP left alone, max HP the payload's
 
     def test_dry_changes_nothing(self):
-        out = self.run_js(self.plan, self.state, 'dry')
+        out = self.run_js('apply', self.plan, self.state, '--dry')
         self.assertEqual(sum(x['status'] == 'would apply' for x in out['report']['items']), 3)
-        self.assertEqual(out['state']['handouts'], self.state['handouts'])
-        self.assertEqual({k: v['bio'] for k, v in out['state']['characters'].items()},
-                         {k: v['bio'] for k, v in self.state['characters'].items()})
+        self.assertEqual([x['status'] for x in out['report']['placed']], ['would apply'])
+        self.assertEqual(held(out['state']), held(self.state))
 
     def test_plants(self):
         drifted = copy.deepcopy(self.state)
         drifted['handouts']['GM: The Wisps']['notes'] += '\n<p>A note the GM typed in Roll20.</p>'
-        st = {r['name']: r['status'] for r in self.run_js(self.plan, drifted)['report']['items']}
+        st = {r['name']: r['status'] for r in self.run_js('apply', self.plan, drifted)['report']['items']}
         self.assertEqual(st['GM: The Wisps'], 'STALE')
 
         name = 'GM: The Lantern Mill (script)'
@@ -223,15 +281,45 @@ class TestApplyJs(unittest.TestCase):
         bad = copy.deepcopy(self.plan)
         it = next(x for x in bad['items'] if x['name'] == name)
         it['edits'] = [{'old': twice, 'new': twice.upper()}] + it['edits']
-        out = self.run_js(bad, self.state)
+        out = self.run_js('apply', bad, self.state)
         r = next(x for x in out['report']['items'] if x['name'] == name)
         self.assertEqual(r['status'], 'REFUSED')
         self.assertIn('appears 2 times', r['why'])
         self.assertEqual(out['state']['handouts'][name]['notes'], live)
 
-        st = {r['name']: r['status'] for r in self.run_js(self.plan, self.state, 'mangle')['report']['items']}
-        self.assertEqual(st['Corla Fennick (Ranger 3, Hunter)'], 'MISMATCH')
+        st = {r['name']: r['status'] for r in self.run_js('apply', self.plan, self.state, '--mangle')['report']['items']}
+        self.assertEqual(st[CORLA], 'MISMATCH')
 
+        moved = copy.deepcopy(self.state)
+        placed(moved, CORLA)['bar2_value'] = 17
+        out = self.run_js('apply', self.plan, moved)
+        self.assertEqual([x['status'] for x in out['report']['placed']], ['STALE'])
+        self.assertEqual(out['state']['placed'], moved['placed'])
+
+    def test_plant_unreadable_campaign(self):
+        """A read that fails (the editor's reader throws, or there is none) stops the snapshot and the apply, nothing written."""
+        for how in ('--unreadable', '--no-reader'):
+            for cmd, obj in (('snapshot', self.payload), ('apply', self.plan)):
+                out = self.run_js(cmd, obj, self.state, how)
+                self.assertIn("can't read the notes of", out['error'] or '', (how, cmd))
+                self.assertEqual(held(out['state']), held(self.state), (how, cmd))
+        # a read that fails after the texts are read and checked (the default tokens come later) still writes nothing
+        out = self.run_js('apply', self.plan, self.state, '--unreadable', 'defaulttoken')
+        self.assertIn("can't read the defaulttoken of", out['error'] or '')
+        self.assertEqual(held(out['state']), held(self.state))
+
+    def test_plant_unknown_campaign(self):
+        """A file for one campaign refuses to run where the page's campaign number can't be read, or is another."""
+        plan = dict(self.plan, campaign='4242')
+        for flags, want in (((), "can't be read: refusing to run"), (('--campaign', '9999'), 'this is campaign 9999')):
+            out = self.run_js('apply', plan, self.state, *flags)
+            self.assertIn(want, out['error'] or '', flags)
+            self.assertEqual(held(out['state']), held(self.state), flags)
+        out = self.run_js('snapshot', dict(self.payload, campaign='4242'), self.state)
+        self.assertIn("can't be read: refusing to run", out['error'] or '')
+        out = self.run_js('apply', plan, self.state, '--campaign', '4242')
+        self.assertIsNone(out['error'])
+        self.assertEqual(sum(x['status'] == 'applied' for x in out['report']['items']), 3)
 
 if __name__ == '__main__':
     unittest.main()

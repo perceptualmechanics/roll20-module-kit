@@ -2,15 +2,17 @@
 
 The flow (every step but the apply runs offline):
 
-  state.json   what the campaign holds now, for this module's handouts and characters only. In a real game the apply
+  state.json   what the campaign holds now, for this module's handouts and characters and the tokens placed for them. In a real game the apply
                script's snapshot() writes it from the GM's own signed-in editor tab; for the sample it is a fake file.
   plan.json    the dry run: payload.json against state.json. Per item: the old hash (what is stored), the new hash (what the
                payload says), a readable diff, and the minimal replacements that turn the old text into the new. Each
                replacement's `old` appears exactly once in the text at the moment it is applied.
-  apply        js/apply.js in the GM's tab (or simulate() here, its mirror, against a fake state file): checks each item's
+  apply        js/apply.js in the GM's tab (or simulate() here, its mirror, against a fake state file). Every read comes
+               before any write, so a read that fails stops the run with nothing written. Then it checks each item's
                live hash is the plan's old hash (else STALE: the campaign changed since the dry run), applies the
                replacements (each `old` must appear exactly once, else REFUSED), checks the result has the new hash, writes
-               it, reads it back and hashes it again (MISMATCH if what landed is not what was sent).
+               it, reads it back and hashes it again (MISMATCH if what landed is not what was sent). A placed token the
+               plan lists changes only if it still holds the plan's old values (else STALE).
   verify       a fresh state.json against the payload: every item's stored hash is the payload's.
 
 Text is compared and hashed exactly as stored (SHA-256 of the UTF-8 text).
@@ -25,6 +27,12 @@ EMPTY = sha256_text('')
 MERGE = 24      # replacements closer than this many characters are merged into one
 STEP = 12       # context grows this many characters a side until the `old` is unique
 MIN_OLD = 16    # and is at least this long, so a person reading the plan can see where it lands
+PLACED = ('bar1_max', 'bar2_value', 'imgsrc')   # what the apply may set on a placed token: its current HP (bar1_value)
+                                                # belongs to the game being played
+
+
+class ReadError(Exception):
+    """The campaign could not be read. Never taken for empty text, which would plan a whole new text over the real one."""
 
 
 def occurrences(text, s):
@@ -86,7 +94,7 @@ def apply_edits(text, edits):
 # ---------- the stored state ----------
 
 def empty_state(payload):
-    return {'kit_state': 1, 'campaign': payload.get('campaign'), 'handouts': {}, 'characters': {}}
+    return {'kit_state': 1, 'campaign': payload.get('campaign'), 'handouts': {}, 'characters': {}, 'placed': []}
 
 
 def items(payload):
@@ -109,6 +117,12 @@ def bars(c):
     return {'bar1_value': c['hp'], 'bar1_max': c['hp'], 'bar2_value': c['ac'], 'imgsrc': c['image']}
 
 
+def placed_bars(c):
+    """What a placed token of the character should carry: its bars but the current HP."""
+    b = bars(c)
+    return {k: b[k] for k in PLACED}
+
+
 def img_id(u):
     """An avatar is the same picture at any size (max/med/thumb): only a different image is a change (lifted)."""
     import re
@@ -124,7 +138,7 @@ def differs(obj, want):
 
 def make_plan(payload, state):
     plan = {'kit_plan': 1, 'module': payload['module'], 'campaign': payload.get('campaign'),
-            'payload_made': payload.get('made'), 'state_taken': state.get('taken'), 'items': [], 'tokens': []}
+            'payload_made': payload.get('made'), 'state_taken': state.get('taken'), 'items': [], 'tokens': [], 'placed': []}
     for kind, name, field, new in items(payload):
         old = stored(state, kind, name, field)
         it = {'kind': kind, 'name': name, 'field': field, 'new_hash': sha256_text(new)}
@@ -142,6 +156,14 @@ def make_plan(payload, state):
             dt = ch.get('defaulttoken')
             t['defaulttoken'] = 'none set' if not dt else differs(dt, bars(c))
         plan['tokens'].append(t)
+    chars = {c['name']: c for c in payload['characters']}
+    for tok in state.get('placed', []):
+        if tok['character'] not in chars:
+            continue
+        old, new = {k: tok.get(k) for k in PLACED}, placed_bars(chars[tok['character']])
+        plan['placed'].append({'page': tok['page'], 'page_id': tok['page_id'], 'id': tok['id'], 'character': tok['character'],
+                               'hp': tok.get('bar1_value'), 'old': old, 'new': new,
+                               'status': 'change' if differs(old, new) else 'same'})
     return plan
 
 
@@ -172,21 +194,37 @@ def describe(plan, payload, state, diff_lines=24):
         what = [k for k in ('avatar', 'defaulttoken') if t[k] is True] + (['default token: none set'] if t['defaulttoken'] == 'none set' else [])
         if what:
             out.append('TOKEN    %s: %s (HP %s, AC %s)' % (t['character'], ', '.join(what), t['bars']['bar1_value'], t['bars']['bar2_value']))
-    out.append('dry run: %s. Placed tokens on every page are checked in the tab when the apply runs.'
-               % ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items())))
+    moves = [p for p in plan.get('placed', []) if p['status'] == 'change']
+    for p in moves:
+        out.append('PLACED   %s on "%s" (token %s): %s; current HP %s left alone' % (
+            p['character'], p['page'], p['id'],
+            ', '.join('%s %s -> %s' % (k, p['old'][k], p['new'][k]) for k in PLACED if differs({k: p['old'][k]}, {k: p['new'][k]})),
+            p['hp']))
+    out.append('dry run: %s; %d of %d placed tokens to change.'
+               % (', '.join('%d %s' % (v, k) for k, v in sorted(counts.items())), len(moves), len(plan.get('placed', []))))
     return '\n'.join(out)
 
 
 # ---------- the simulated apply (a mirror of js/apply.js) ----------
 
 class FakeStore:
-    """A stored-state file standing in for the campaign. mangle(text) models a store that changes what it is given."""
-    def __init__(self, state, mangle=None):
+    """A stored-state file standing in for the campaign. mangle(text) models a store that changes what it is given;
+    unreadable models one whose stored texts can't be read (the editor's blob reader missing or throwing)."""
+    def __init__(self, state, mangle=None, unreadable=False):
         self.state = copy.deepcopy(state)
         self.mangle = mangle
+        self.unreadable = unreadable
 
     def read(self, kind, name, field):
+        if self.unreadable:
+            raise ReadError("can't read %s of %r" % (field, name))
         return stored(self.state, kind, name, field)
+
+    def character(self, name):
+        return self.state.get('characters', {}).get(name)
+
+    def token(self, tid):
+        return next((t for t in self.state.get('placed', []) if t['id'] == tid), None)
 
     def write(self, kind, name, field, text):
         coll = self.state['handouts' if kind == 'handout' else 'characters']
@@ -194,50 +232,79 @@ class FakeStore:
 
 
 def simulate(plan, store, dry=False):
-    report = {'dry': dry, 'items': [], 'tokens': []}
-    for it in plan['items']:
+    """The apply, step for step as js/apply.js does it. Every read comes before any write."""
+    report = {'dry': dry, 'items': [], 'tokens': [], 'placed': []}
+    texts = [(it, store.read(it['kind'], it['name'], it['field'])) for it in plan['items']]
+    chars = [(t, store.character(t['character'])) for t in plan['tokens']]
+    dts = {t['character']: store.read('character', t['character'], 'defaulttoken') for t, ch in chars if ch is not None}
+    moves = [(p, store.token(p['id'])) for p in plan.get('placed', []) if p['status'] == 'change']
+
+    text_writes, token_writes, placed_writes = [], [], []
+    for it, live in texts:
         r = {'kind': it['kind'], 'name': it['name'], 'field': it['field']}
-        live = store.read(it['kind'], it['name'], it['field'])
+        report['items'].append(r)
         if live is None:
             r['status'] = 'MISSING'
+            continue
+        h = sha256_text(live)
+        if h == it['new_hash']:
+            r['status'] = 'already'
+        elif h != it['old_hash']:
+            r.update(status='STALE', why='stored text is %s, the plan expects %s: it changed since the dry run; snapshot and plan again'
+                     % (h[:12], (it['old_hash'] or '')[:12]))
         else:
-            h = sha256_text(live)
-            if h == it['new_hash']:
-                r['status'] = 'already'
-            elif h != it['old_hash']:
-                r.update(status='STALE', why='stored text is %s, the plan expects %s: it changed since the dry run; snapshot and plan again'
-                         % (h[:12], (it['old_hash'] or '')[:12]))
+            text, why = apply_edits(live, it['edits'])
+            if why:
+                r.update(status='REFUSED', why=why)
+            elif sha256_text(text) != it['new_hash']:
+                r.update(status='REFUSED', why='the replacements give %s, not the plan\'s new hash %s' % (sha256_text(text)[:12], it['new_hash'][:12]))
+            elif dry:
+                r['status'] = 'would apply'
             else:
-                text, why = apply_edits(live, it['edits'])
-                if why:
-                    r.update(status='REFUSED', why=why)
-                elif sha256_text(text) != it['new_hash']:
-                    r.update(status='REFUSED', why='the replacements give %s, not the plan\'s new hash %s' % (sha256_text(text)[:12], it['new_hash'][:12]))
-                elif dry:
-                    r['status'] = 'would apply'
-                else:
-                    store.write(it['kind'], it['name'], it['field'], text)
-                    back = sha256_text(store.read(it['kind'], it['name'], it['field']))
-                    r['readback'] = back
-                    r['status'] = 'applied' if back == it['new_hash'] else 'MISMATCH'
-                    if r['status'] == 'MISMATCH':
-                        r['why'] = 'read back %s after writing %s: the store changed what it was given' % (back[:12], it['new_hash'][:12])
-        report['items'].append(r)
-    for t in plan['tokens']:
-        ch = store.state.get('characters', {}).get(t['character'])
+                text_writes.append((r, it, text))
+    for t, ch in chars:
         if ch is None:
             continue
         r = {'character': t['character'], 'avatar': False, 'defaulttoken': False}
+        report['tokens'].append(r)
         if img_id(ch.get('avatar')) != img_id(t['image']):
             r['avatar'] = True
-            if not dry:
-                ch['avatar'] = t['image']
-        dt = ch.get('defaulttoken')
+            token_writes.append(lambda ch=ch, t=t: ch.update(avatar=t['image']))
+        dt = dts[t['character']]
         if dt and differs(dt, t['bars']):
             r['defaulttoken'] = True
-            if not dry:
-                dt.update(t['bars'])
-        report['tokens'].append(r)
+            token_writes.append(lambda dt=dt, t=t: dt.update(t['bars']))
+    for p, g in moves:
+        r = {'page': p['page'], 'id': p['id'], 'character': p['character']}
+        report['placed'].append(r)
+        if g is None:
+            r.update(status='MISSING', why='no longer on its page')
+            continue
+        now = {k: g.get(k) for k in PLACED}
+        if not differs(now, p['new']):
+            r['status'] = 'already'
+        elif differs(now, p['old']):
+            r.update(status='STALE', why='its max HP, AC or image changed since the dry run; snapshot and plan again')
+        elif dry:
+            r['status'] = 'would apply'
+        else:
+            placed_writes.append((r, g, p))
+
+    if not dry:
+        for r, it, text in text_writes:
+            store.write(it['kind'], it['name'], it['field'], text)
+        for w in token_writes:
+            w()
+        for r, g, p in placed_writes:
+            g.update(p['new'])
+        for r, it, text in text_writes:
+            back = sha256_text(store.read(it['kind'], it['name'], it['field']))
+            r['readback'] = back
+            r['status'] = 'applied' if back == it['new_hash'] else 'MISMATCH'
+            if r['status'] == 'MISMATCH':
+                r['why'] = 'read back %s after writing %s: the store changed what it was given' % (back[:12], it['new_hash'][:12])
+        for r, g, p in placed_writes:
+            r['status'] = 'MISMATCH' if differs({k: g.get(k) for k in PLACED}, p['new']) else 'applied'
     return report
 
 
@@ -248,11 +315,14 @@ def report_text(report):
     for t in report['tokens']:
         if t['avatar'] or t['defaulttoken']:
             out.append('  %-11s %s: %s' % ('token', t['character'], ', '.join(k for k in ('avatar', 'defaulttoken') if t[k])))
+    for p in report.get('placed', []):
+        out.append('  %-11s placed %s on "%s" (token %s)%s' % (p['status'], p['character'], p['page'], p['id'],
+                                                             ('  ' + p['why']) if p.get('why') else ''))
     return '\n'.join(out)
 
 
 def bad(report):
-    return [r for r in report['items'] if r['status'] in ('STALE', 'REFUSED', 'MISMATCH', 'MISSING')]
+    return [r for r in report['items'] + report.get('placed', []) if r['status'] in ('STALE', 'REFUSED', 'MISMATCH', 'MISSING')]
 
 
 # ---------- verify ----------
@@ -276,6 +346,11 @@ def verify(payload, state):
         dt = ch.get('defaulttoken')
         if dt and differs(dt, bars(c)):
             rows.append(('MISMATCH', 'token "%s"' % c['name'], 'default token bars or image differ from the payload'))
+    chars = {c['name']: c for c in payload['characters']}
+    for tok in state.get('placed', []):
+        c = chars.get(tok['character'])
+        if c and differs({k: tok.get(k) for k in PLACED}, placed_bars(c)):
+            rows.append(('MISMATCH', 'placed "%s" on "%s"' % (c['name'], tok['page']), 'max HP, AC or image differ from the payload'))
     return rows
 
 

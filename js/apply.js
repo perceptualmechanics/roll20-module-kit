@@ -6,16 +6,21 @@
  * Paste it into the browser console of the editor tab (app.roll20.net/editor/, signed in as the GM). It adds a file picker
  * at the top left:
  *   - choose out/payload.json  -> snapshot: downloads state.json, what the campaign holds now for this module's handouts
- *                                 and characters (their notes, bios, avatars and default tokens). Changes nothing.
- *   - choose out/plan.json     -> apply: for each handout's notes and character's bio in the plan,
+ *                                 and characters (their notes, bios, avatars and default tokens) and every token placed
+ *                                 for those characters, on every page. Changes nothing.
+ *   - choose out/plan.json     -> apply. Everything is read before anything is written, so a read that fails stops the
+ *                                 run with nothing written. For each handout's notes and character's bio in the plan,
  *                                   1. hashes the live text; it must be the plan's old hash (else STALE: skipped);
  *                                   2. applies the plan's replacements in order; each one's old text must appear exactly
  *                                      once (else REFUSED: skipped, nothing written);
  *                                   3. checks the result's hash is the plan's new hash (else REFUSED);
  *                                   4. writes it, reads it back and hashes it again (MISMATCH if what landed differs).
- *                                 Then each character's avatar, default token and placed tokens: HP on bar 1, AC on bar 2,
- *                                 the payload's image (every page is loaded first). Missing handouts or characters are
- *                                 reported, never created (the builder Mod script creates them).
+ *                                 Then each character's avatar and default token (HP on bar 1, AC on bar 2, the payload's
+ *                                 image), and the placed tokens the plan lists: max HP, AC and image, only where the token
+ *                                 still holds the plan's old values (else STALE). A placed token's current HP is never
+ *                                 changed. Missing handouts, characters and tokens are reported, never created (the
+ *                                 builder Mod script creates them).
+ * If the file names a campaign, it runs only in that campaign, and refuses when this page's campaign can't be read.
  * From the console: kitApply.run(plan, {dry: true}) reports and changes nothing; kitApply.run(plan) applies;
  * kitApply.snapshot(payload) returns the state object (and downloads it). window.KIT_DRY = true makes the picker dry.
  *
@@ -31,10 +36,16 @@
     return c;
   };
   const find = (coll, pred) => (coll.models || coll).find(pred);
-  const blob = (model, key) => new Promise((resolve) => {        // a stored blob (notes, bio, defaulttoken), or '' if it can't be read
-    if (typeof model._getLatestBlob !== 'function') return resolve('');
-    try { model._getLatestBlob(key, (v) => resolve(v || '')); } catch (e) { resolve(''); }
+  // A stored blob (notes, bio, defaulttoken); a really empty one reads as ''. A read that can't be made is an error, never
+  // '': an unreadable text taken for an empty one would plan, and then apply, a whole new text over what is really there.
+  const blob = (model, key) => new Promise((resolve, reject) => {
+    const fail = (why) => reject(new Error(`can't read the ${key} of "${model.get('name')}": ${why}`));
+    if (typeof model._getLatestBlob !== 'function') return fail('this editor has no _getLatestBlob');
+    try { model._getLatestBlob(key, (v) => resolve(v == null ? '' : v)); } catch (e) { fail(e && e.message || String(e)); }
   });
+  // what the apply may set on a placed token: its current HP (bar1_value) belongs to the game being played
+  const PLACED = ['bar1_max', 'bar2_value', 'imgsrc'];
+  const pick = (g, keys) => Object.fromEntries(keys.map((k) => [k, g.get(k)]));
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
   async function sha256(text) {
     const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -60,8 +71,10 @@
   const imgId = (u) => String(u || '').replace(/\/(max|med|thumb|original)\.(webp|png|jpg|jpeg|gif)/, '/*.$2').replace(/\?.*$/, '');
   const model = (camp, kind, name) => find(kind === 'handout' ? camp.handouts : camp.characters, (x) => x.get('name') === name);
   const checkCampaign = (p) => {
-    if (p.campaign && typeof window !== 'undefined' && window.campaign_id && String(window.campaign_id) !== String(p.campaign))
-      throw new Error(`this is campaign ${window.campaign_id}; the file is for ${p.campaign}`);
+    if (!p.campaign) return;
+    const here = typeof window !== 'undefined' && window.campaign_id;
+    if (!here) throw new Error(`the file is for campaign ${p.campaign} and this page's campaign number can't be read: refusing to run`);
+    if (String(here) !== String(p.campaign)) throw new Error(`this is campaign ${here}; the file is for ${p.campaign}`);
   };
 
   async function loadPage(page) {
@@ -78,7 +91,8 @@
     if (!payload || payload.kit_payload !== 1) throw new Error('not a kit payload (make it with: python3 kit.py build <module>)');
     checkCampaign(payload);
     const camp = C();
-    const st = { kit_state: 1, campaign: payload.campaign, taken: new Date().toISOString(), handouts: {}, characters: {} };
+    const st = { kit_state: 1, campaign: payload.campaign, taken: new Date().toISOString(), handouts: {}, characters: {}, placed: [] };
+    const ids = new Map();
     for (const h of payload.handouts) {
       const m = model(camp, 'handout', h.name);
       if (m) st.handouts[h.name] = { notes: await blob(m, 'notes') };
@@ -86,12 +100,19 @@
     for (const c of payload.characters) {
       const m = model(camp, 'character', c.name);
       if (!m) continue;
+      ids.set(m.id, c.name);
       let dt = await blob(m, 'defaulttoken');
       try { dt = dt ? (typeof dt === 'string' ? JSON.parse(dt) : dt) : null; } catch (e) { dt = null; }
       st.characters[c.name] = { bio: await blob(m, 'bio'), avatar: m.get('avatar') || '',
         defaulttoken: dt ? { bar1_value: dt.bar1_value, bar1_max: dt.bar1_max, bar2_value: dt.bar2_value, imgsrc: dt.imgsrc } : null };
     }
-    log('snapshot:', Object.keys(st.handouts).length, 'handouts,', Object.keys(st.characters).length, 'characters');
+    for (const page of camp.pages.models || []) {
+      for (const g of await loadPage(page)) {
+        const name = ids.get(g.get('represents'));
+        if (name) st.placed.push({ page: page.get('name'), page_id: page.id, id: g.id, character: name, ...pick(g, ['bar1_value', ...PLACED]) });
+      }
+    }
+    log('snapshot:', Object.keys(st.handouts).length, 'handouts,', Object.keys(st.characters).length, 'characters,', st.placed.length, 'placed tokens');
     if (opt.download !== false && typeof document !== 'undefined') {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(st, null, 1)], { type: 'application/json' }));
@@ -107,10 +128,11 @@
     if (!plan || plan.kit_plan !== 1 || !Array.isArray(plan.items)) throw new Error('not a kit plan (make it with: python3 kit.py plan <module> --state state.json)');
     checkCampaign(plan);
     const camp = C();
-    const report = { dry, items: [], tokens: [], placed: 0 };
+    const report = { dry, items: [], tokens: [], placed: [] };
     log(dry ? 'DRY RUN: nothing will change' : 'applying', plan.module, 'payload made', plan.payload_made, 'state taken', plan.state_taken);
 
-    const written = [];
+    // Every read comes before any write: a read that fails rejects here, with nothing written.
+    const textWrites = [], tokenWrites = [], placedWrites = [];
     for (const it of plan.items) {
       const r = { kind: it.kind, name: it.name, field: it.field };
       report.items.push(r);
@@ -124,50 +146,55 @@
       const got = await sha256(text);
       if (got !== it.new_hash) { r.status = 'REFUSED'; r.why = `the replacements give ${got.slice(0, 12)}, not the plan's new hash ${it.new_hash.slice(0, 12)}`; continue; }
       if (dry) { r.status = 'would apply'; continue; }
-      m.updateBlobs({ [it.field]: text });
-      written.push([r, m, it]);
-    }
-    if (written.length) {
-      await sleep(wait);   // let the editor store the writes before reading them back
-      for (const [r, m, it] of written) {
-        r.readback = await sha256(await blob(m, it.field));
-        r.status = r.readback === it.new_hash ? 'applied' : 'MISMATCH';
-        if (r.status === 'MISMATCH') r.why = `read back ${r.readback.slice(0, 12)} after writing ${it.new_hash.slice(0, 12)}: the campaign stored something else`;
-      }
+      textWrites.push([r, m, it, text]);
     }
 
-    // avatars, default tokens, placed tokens (lifted from the earlier sync script)
-    const chars = [];
+    // avatars and default tokens (lifted from the earlier sync script)
     for (const t of plan.tokens || []) {
       const ch = model(camp, 'character', t.character);
       if (!ch) continue;
-      chars.push([ch, t]);
-      const r = { character: t.character, avatar: false, defaulttoken: false, placed: 0 };
-      if (imgId(ch.get('avatar')) !== imgId(t.image)) { r.avatar = true; if (!dry) ch.save({ avatar: t.image }); }
+      const r = { character: t.character, avatar: false, defaulttoken: false };
+      report.tokens.push(r);
+      if (imgId(ch.get('avatar')) !== imgId(t.image)) { r.avatar = true; tokenWrites.push(() => ch.save({ avatar: t.image })); }
       const dt = await blob(ch, 'defaulttoken');
       if (dt) {
         let tok = null;
         try { tok = typeof dt === 'string' ? JSON.parse(dt) : dt; } catch (e) { tok = null; }
-        if (tok && differs(tok, t.bars)) { Object.assign(tok, t.bars); r.defaulttoken = true; if (!dry) ch.updateBlobs({ defaulttoken: JSON.stringify(tok) }); }
+        if (tok && differs(tok, t.bars)) { Object.assign(tok, t.bars); r.defaulttoken = true; tokenWrites.push(() => ch.updateBlobs({ defaulttoken: JSON.stringify(tok) })); }
       } else r.defaulttoken = 'none set';
-      report.tokens.push(r);
     }
-    for (const page of camp.pages.models || []) {
-      const gs = await loadPage(page);
-      for (const [ch, t] of chars) {
-        for (const g of gs.filter((x) => x.get('represents') === ch.id)) {
-          const now = {};
-          Object.keys(t.bars).forEach((k) => { now[k] = g.get(k); });
-          if (!differs(now, t.bars)) continue;
-          report.placed++;
-          report.tokens.find((r) => r.character === t.character).placed++;
-          log(`page "${page.get('name')}": ${t.character}`, now, '->', t.bars);
-          if (!dry) g.save(t.bars);
-        }
+
+    // the placed tokens the plan lists, each only if it still holds the plan's old values
+    const pages = new Map();
+    for (const p of (plan.placed || []).filter((x) => x.status === 'change')) {
+      const r = { page: p.page, id: p.id, character: p.character };
+      report.placed.push(r);
+      const page = find(camp.pages, (x) => x.id === p.page_id);
+      if (page && !pages.has(page.id)) pages.set(page.id, await loadPage(page));
+      const g = page && pages.get(page.id).find((x) => x.id === p.id);
+      if (!g) { r.status = 'MISSING'; r.why = 'no longer on its page'; continue; }
+      const now = pick(g, PLACED);
+      if (!differs(now, p.new)) { r.status = 'already'; continue; }
+      if (differs(now, p.old)) { r.status = 'STALE'; r.why = 'its max HP, AC or image changed since the dry run; snapshot and plan again'; continue; }
+      if (dry) { r.status = 'would apply'; continue; }
+      placedWrites.push([r, g, p]);
+    }
+
+    if (!dry) {
+      for (const [, m, it, text] of textWrites) m.updateBlobs({ [it.field]: text });
+      tokenWrites.forEach((w) => w());
+      for (const [, g, p] of placedWrites) g.save(p.new);
+      if (textWrites.length) await sleep(wait);   // let the editor store the writes before reading them back
+      for (const [r, m, it] of textWrites) {
+        r.readback = await sha256(await blob(m, it.field));
+        r.status = r.readback === it.new_hash ? 'applied' : 'MISMATCH';
+        if (r.status === 'MISMATCH') r.why = `read back ${r.readback.slice(0, 12)} after writing ${it.new_hash.slice(0, 12)}: the campaign stored something else`;
       }
+      for (const [r, g, p] of placedWrites) r.status = differs(pick(g, PLACED), p.new) ? 'MISMATCH' : 'applied';
     }
     report.items.forEach((r) => log(r.status.padEnd(11), r.kind, JSON.stringify(r.name), r.why || ''));
-    const bad = report.items.filter((r) => ['STALE', 'REFUSED', 'MISMATCH', 'MISSING'].includes(r.status));
+    report.placed.forEach((r) => log(r.status.padEnd(11), 'placed', JSON.stringify(r.character), `on "${r.page}"`, r.why || ''));
+    const bad = [...report.items, ...report.placed].filter((r) => ['STALE', 'REFUSED', 'MISMATCH', 'MISSING'].includes(r.status));
     log(dry ? 'dry run done' : 'done', bad.length ? `${bad.length} item(s) need attention` : 'all items clean', report);
     return report;
   }

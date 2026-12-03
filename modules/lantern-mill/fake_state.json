@@ -64,5 +64,77 @@
     "imgsrc": "UPLOAD:tokens/odo.png"
    }
   }
- }
+ },
+ "placed": [
+  {
+   "page": "1 · The Mill Yard",
+   "page_id": "page-1",
+   "id": "token-1",
+   "character": "Lantern Wisp",
+   "bar1_value": 9,
+   "bar1_max": 9,
+   "bar2_value": 13,
+   "imgsrc": "UPLOAD:tokens/wisp.png"
+  },
+  {
+   "page": "1 · The Mill Yard",
+   "page_id": "page-1",
+   "id": "token-2",
+   "character": "Lantern Wisp",
+   "bar1_value": 9,
+   "bar1_max": 9,
+   "bar2_value": 13,
+   "imgsrc": "UPLOAD:tokens/wisp.png"
+  },
+  {
+   "page": "1 · The Mill Yard",
+   "page_id": "page-1",
+   "id": "token-3",
+   "character": "Lantern Wisp",
+   "bar1_value": 9,
+   "bar1_max": 9,
+   "bar2_value": 13,
+   "imgsrc": "UPLOAD:tokens/wisp.png"
+  },
+  {
+   "page": "1 · The Mill Yard",
+   "page_id": "page-1",
+   "id": "token-4",
+   "character": "Odo Brannock",
+   "bar1_value": 6,
+   "bar1_max": 6,
+   "bar2_value": 10,
+   "imgsrc": "UPLOAD:tokens/odo.png"
+  },
+  {
+   "page": "1 · The Mill Yard",
+   "page_id": "page-1",
+   "id": "token-5",
+   "character": "Corla Fennick (Ranger 3, Hunter)",
+   "bar1_value": 19,
+   "bar1_max": 24,
+   "bar2_value": 15,
+   "imgsrc": "UPLOAD:tokens/pc_corla.png"
+  },
+  {
+   "page": "1 · The Mill Yard",
+   "page_id": "page-1",
+   "id": "token-6",
+   "character": "Brother Tobin Ashe (Cleric 3, Life Domain)",
+   "bar1_value": 24,
+   "bar1_max": 24,
+   "bar2_value": 18,
+   "imgsrc": "UPLOAD:tokens/pc_tobin.png"
+  },
+  {
+   "page": "1 · The Mill Yard",
+   "page_id": "page-1",
+   "id": "token-7",
+   "character": "Isolde Thornbury (Wizard 3, Evoker)",
+   "bar1_value": 17,
+   "bar1_max": 17,
+   "bar2_value": 12,
+   "imgsrc": "UPLOAD:tokens/pc_isolde.png"
+  }
+ ]
 }
