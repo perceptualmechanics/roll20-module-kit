@@ -129,9 +129,12 @@
     }
     log('snapshot:', Object.keys(st.handouts).length, 'handouts,', Object.keys(st.characters).length, 'characters,', st.placed.length, 'placed tokens');
     if (opt.download !== false && typeof document !== 'undefined') {
+      // The link is clicked off the page: Roll20 opens a link clicked on its page in a new tab, so one put on the
+      // page never saves (live: Chrome blocked it as a pop-up, or opened state.json as a tab).
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(st, null, 1)], { type: 'application/json' }));
-      a.download = 'state.json'; document.body.appendChild(a); a.click(); a.remove();
+      a.download = 'state.json'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 0);   // the download holds the blob from the click on
     }
     return st;
   }

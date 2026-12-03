@@ -70,7 +70,7 @@ Every name, page, campaign and path lives here. The kit itself knows no adventur
 ### The fingerprints, the dry run and the apply
 
 - **Fingerprint**: the SHA-256 of the text as the editor reads it (UTF-8). The same function runs in Python and in the browser. Text a Mod script stored (the builder's handouts and bios) comes back URL-encoded, `%3Cp%3E…`; a text that starts with an encoded `<` is decoded first (`decodeURIComponent`, else `unescape`), so it hashes as the payload does. Text the editor writes comes back plain, and a plain text that merely contains a `%` is never decoded.
-- **Snapshot** (`state.json`): the notes of the handouts the payload names, the bio, avatar and default-token bars of the characters it names, and each token placed for those characters on any page (its page, its current and max HP, AC and image). Nothing else is read. A text that can't be read stops the snapshot with an error; it is never recorded as empty.
+- **Snapshot** (`state.json`): the notes of the handouts the payload names, the bio, avatar and default-token bars of the characters it names, and each token placed for those characters on any page (its page, its current and max HP, AC and image). Nothing else is read. A text that can't be read stops the snapshot with an error; it is never recorded as empty. Your browser names a second download `state (1).json`: pass the newest file to `--state`.
 - **Plan**: for each item, its status (`change`, `same` or `missing`), the old hash, the new hash and the replacements. For each placed token, its old and new max HP, AC and image, and its current HP, which the apply leaves alone. A replacement is `{old, new}`. Replacements are applied in order, and each `old` must appear exactly once in the text at the moment it is applied (overlapping matches count). The planner keeps them small: just the changed span plus enough context to be unique, at least 16 characters.
 - **Apply**: everything is read before anything is written, so a read that fails stops the run with nothing written. Then, for each item:
   1. The live hash must be the plan's old hash. If not, the item is `STALE`: it changed in Roll20 after the dry run, so it is skipped.
@@ -102,6 +102,8 @@ Every name, page, campaign and path lives here. The kit itself knows no adventur
   - **stale avatar or default token**: one changed in the campaign after the dry run is `STALE` and left alone.
   - **image query**: token images that differ only by Roll20's query plan no change, apply without `STALE`, and verify.
 
+The Node harness also runs the snapshot on a page that, like Roll20's, opens any link clicked on it in a new tab: `state.json` must still be saved, not opened.
+
 ### The sample
 
 `modules/lantern-mill` is a short placeholder adventure written for this kit: two scenes, three PCs, one map and one encounter. `draw_map.py` draws its map with the kit's standard-library PNG painter. `draw_tokens.py` draws its five placeholder tokens the same way. `make_fake_state.py` writes `fake_state.json`, a pretend campaign built from an older draft, so the demo's dry run has three text changes and one placed token to show. Corla's placed token is wounded, and the apply raises her max HP while leaving her current HP alone. Its art is marked `UPLOAD:` in `module.json`: upload the map and tokens to your Roll20 library and put each library path in `images`.
@@ -114,7 +116,6 @@ Every name, page, campaign and path lives here. The kit itself knows no adventur
 
 - The Markdown converter covers what handouts use: headings, paragraphs, bold, italic, code, links, nested lists, pipe tables, blockquotes and rules. Anything else comes through as escaped paragraph text. A link is made only to a web, mail or relative address, its URL escaped; any other (`javascript:`, `data:`) stays as escaped text.
 - The map painter draws flat shapes only. Use it for placeholders.
-- Not yet tried live: the snapshot's download of `state.json`. The second trial ran the picker in a browser driven by an automation extension, where no download reached the disk, so each snapshot's state was saved from the page (`kitApply.last`) instead.
 - Once in the trial, Roll20 showed "Something Went Wrong" right after `!<command>-build` drew a page's walls and door. A refresh cleared it, and the map was right.
 - Roll20 may rewrite HTML when it stores it. If that happens, the first apply reports `MISMATCH` for that item. Take a fresh snapshot, plan again and apply: the plan will be made from what Roll20 actually stores.
 

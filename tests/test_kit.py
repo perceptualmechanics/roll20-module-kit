@@ -403,6 +403,16 @@ class TestApplyJs(unittest.TestCase):
         snap = out['snapshot']
         self.assertEqual(held(snap), held(st))
 
+    def test_snapshot_download_is_not_a_link_on_the_page(self):
+        """Roll20 opens a link clicked on its page in a new tab, so a download link put on the page never saves: live,
+        state.json opened as a tab when clicked, and Chrome's pop-up blocker stopped it when the page clicked it. The
+        snapshot clicks its link off the page."""
+        out = self.run_js('snapshot', self.payload, self.state, '--page')
+        self.assertIsNone(out['error'])
+        self.assertEqual(out['opened'], [])
+        self.assertEqual([x['download'] for x in out['saved']], ['state.json'])
+        self.assertEqual(held(json.loads(out['saved'][0]['text'])), held(self.state))
+
     def test_agrees_with_python(self):
         out = self.run_js('apply', self.plan, self.state)
         self.assertIsNone(out['error'])

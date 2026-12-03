@@ -7,6 +7,8 @@
 //   --mangle      the campaign changes what it is given (as a sanitizing store might): every <strong> becomes <b>
 //   --unreadable  the editor's blob reader throws (only for blob KEY, if given, e.g. defaulttoken); --no-reader  it has none
 //   --silent KEY  the editor's blob reader never answers for blob KEY (its callback never fires); reads time out at 0.1 s
+//   --page        a Roll20 page to run in (a fake document). As Roll20's does, it opens a link clicked on the page in a
+//                 new tab, so such a link never saves; prints each download saved, and each link opened instead
 //   --campaign N  this page is campaign N (otherwise its campaign number can't be read)
 //   --encoded HOW the notes and bios are stored URL-encoded, as a Mod script leaves them: HOW is escape or uri
 //                 (encodeURIComponent). What apply.js writes is stored plain, as the editor stores it.
@@ -53,7 +55,16 @@ const window = { Campaign: { handouts: { models: handouts }, characters: { model
 const campaign = value('--campaign');
 if (campaign) window.campaign_id = campaign;
 
-const ctx = vm.createContext({ window, console: { log: () => {} }, setTimeout, clearTimeout, crypto: globalThis.crypto, TextEncoder });
+// a page, for --page: elements are plain objects; a link's click saves its blob, unless the link is on the page
+const saved = [], opened = [], blobs = new Map();
+const onPage = (e) => { for (let p = e.parent; p; p = p.parent) if (p === document.body) return true; return false; };
+const element = (tag) => ({ tag, style: {}, children: [], addEventListener() {},
+  appendChild(c) { this.children.push(c); c.parent = this; return c; },
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; },
+  click() { if (this.tag !== 'a') return; if (onPage(this)) opened.push(this.href); else saved.push({ download: this.download, blob: blobs.get(this.href) }); } });
+const document = flag('--page') ? { body: element('body'), createElement: element, getElementById: () => null } : undefined;
+const URLs = { createObjectURL: (b) => { const u = 'blob:' + blobs.size; blobs.set(u, b); return u; }, revokeObjectURL: () => {} };
+const ctx = vm.createContext({ window, document, URL: URLs, Blob, console: { log: () => {} }, setTimeout, clearTimeout, crypto: globalThis.crypto, TextEncoder });
 vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'js', 'apply.js'), 'utf8'), ctx);
 
 function after() {
@@ -69,7 +80,8 @@ function after() {
   return out;
 }
 
-const job = cmd === 'snapshot' ? window.kitApply.snapshot(file, { download: false, readTimeout: 100 })
+const page = async () => (document ? { opened, saved: await Promise.all(saved.map(async (x) => ({ download: x.download, text: await x.blob.text() }))) } : {});
+const job = cmd === 'snapshot' ? window.kitApply.snapshot(file, { download: !!document, readTimeout: 100 })
   : window.kitApply.run(file, { readbackDelay: 0, readTimeout: 100, dry: flag('--dry') });
 job.then((r) => ({ [cmd === 'snapshot' ? 'snapshot' : 'report']: r, error: null }), (e) => ({ error: String(e && e.message || e) }))
-  .then((o) => process.stdout.write(JSON.stringify({ ...o, state: after() })));
+  .then(async (o) => process.stdout.write(JSON.stringify({ ...o, ...(await page()), state: after() })));
