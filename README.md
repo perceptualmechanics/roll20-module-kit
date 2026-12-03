@@ -4,6 +4,8 @@ Build a Roll20 game from files: handouts and character bios from Markdown, maps 
 
 The kit makes the files. **You apply them**, in your own signed-in Roll20 tab, on your own campaign, after reading the dry run. The kit never signs in, stores no credentials and never automates a login.
 
+**Status: early.** Everything here is tested offline, against a fake campaign: the real `apply.js` runs in a test harness. It has not yet been tried on a live Roll20 campaign. Try it first on a throwaway campaign, and please open an issue with what you find.
+
 Python 3 standard library only. Node is used by one test if it is installed; nothing else needs it.
 
 ## Quick start
