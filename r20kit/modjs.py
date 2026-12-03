@@ -15,7 +15,7 @@ sendChat, state). Lifted from the source's builder and encounter scripts; names,
 BUILD = r"""
   const SQ = 70;
   const px = (col, size) => (col - 1) * SQ + (SQ / 2) * (size || 1);
-  const uploaded = (u) => /^https:\/\/files\.d20\.io\/images\//.test(u || '');
+  const uploaded = (u) => new RegExp(UPLOADED).test(u || '');
   const chars = {};
   const one = (type, name) => findObjs({ _type: type, name: name })[0];
   const gm = (h) => sendChat(TITLE, '/w gm ' + h);

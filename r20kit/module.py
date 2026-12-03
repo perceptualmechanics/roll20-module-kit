@@ -17,6 +17,12 @@ import re
 from . import mdhtml, modjs
 
 PLACEHOLDER = 'UPLOAD:'     # an image not uploaded yet: "UPLOAD:maps/x.png" names the file to upload
+UPLOADED = r'^https://files\.d20\.io/images/'   # Roll20 takes only its own library's images for tokens and avatars: the
+                                                # builder Mod script, the plan and the check all use this one test
+
+
+def uploaded(url):
+    return bool(re.match(UPLOADED, url or ''))
 
 
 class BuildError(SystemExit):
@@ -77,7 +83,7 @@ class Module:
         return self.cfg.get('image_base', 'https://files.d20.io/images/') + v
 
     def not_uploaded(self):
-        return sorted(k for k, v in self.cfg.get('images', {}).items() if v.startswith(PLACEHOLDER))
+        return sorted(k for k in self.cfg.get('images', {}) if not uploaded(self.image(k)))
 
     # ---------- the pieces ----------
     def handouts(self):
@@ -163,7 +169,7 @@ class Module:
             '// %s: one-time builder (made by the Roll20 module kit from module.json; rebuild, then reinstall).\n'
             '// Type !%s-build in chat as GM. Safe to run more than once: it skips what is built. !%s-refresh rewrites notes and bios.'
             % (title, cmd, cmd),
-            dict(TITLE=title, CMD=cmd, IMG=img, NPC=npc, NOTE=c.get('npc_note', ''), PAGES=c.get('pages', []), PCS=chars,
+            dict(UPLOADED=UPLOADED, TITLE=title, CMD=cmd, IMG=img, NPC=npc, NOTE=c.get('npc_note', ''), PAGES=c.get('pages', []), PCS=chars,
                  HANDOUTS=handouts, PLAYER_PAGE=c.get('player_page', '')),
             modjs.BUILD)
         enc = modjs.script(

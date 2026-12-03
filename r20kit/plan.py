@@ -20,8 +20,11 @@ Text is compared and hashed exactly as stored (SHA-256 of the UTF-8 text).
 import copy
 import difflib
 import json
+import re
+import string
+from urllib.parse import quote
 
-from .module import sha256_text
+from .module import sha256_text, uploaded
 
 EMPTY = sha256_text('')
 MERGE = 24      # replacements closer than this many characters are merged into one
@@ -29,6 +32,42 @@ STEP = 12       # context grows this many characters a side until the `old` is u
 MIN_OLD = 16    # and is at least this long, so a person reading the plan can see where it lands
 PLACED = ('bar1_max', 'bar2_value', 'imgsrc')   # what the apply may set on a placed token: its current HP (bar1_value)
                                                 # belongs to the game being played
+
+
+ENCODED = re.compile(r'%3C', re.I)     # text a Mod script stores comes back URL-encoded; stored HTML only starts like this
+                                       # when it was encoded, and a plain text that merely contains a '%' is left alone
+
+
+def decode_stored(text):
+    """A stored text as js/apply.js's blob() reads it: decoded if a Mod script stored it encoded (decodeURIComponent, else
+    unescape), as is otherwise."""
+    if not ENCODED.match(text):
+        return text
+    try:
+        return decode_uri_component(text)
+    except ValueError:
+        return js_unescape(text)
+
+
+def decode_uri_component(s):
+    """JavaScript's decodeURIComponent: ValueError (its URIError) on a '%' not followed by two hex digits or on bytes that
+    aren't UTF-8."""
+    out, i = bytearray(), 0
+    while i < len(s):
+        h = s[i + 1:i + 3]
+        if s[i] == '%':
+            if len(h) < 2 or any(c not in string.hexdigits for c in h):
+                raise ValueError('malformed escape at %d' % i)
+            out.append(int(h, 16))
+            i += 3
+        else:
+            out += s[i].encode('utf-8')
+            i += 1
+    return out.decode('utf-8')
+
+
+def js_unescape(s):
+    return re.sub(r'%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})', lambda m: chr(int(m.group(1) or m.group(2), 16)), s)
 
 
 class ReadError(Exception):
@@ -113,14 +152,18 @@ def stored(state, kind, name, field):
 
 
 def bars(c):
-    """What the default token and the character's tokens should carry (lifted from the source apply.js)."""
-    return {'bar1_value': c['hp'], 'bar1_max': c['hp'], 'bar2_value': c['ac'], 'imgsrc': c['image']}
+    """What the default token and the character's tokens should carry (lifted from the source apply.js). Art that isn't
+    uploaded is left out, as the builder leaves it out: the token keeps whatever image it has."""
+    b = {'bar1_value': c['hp'], 'bar1_max': c['hp'], 'bar2_value': c['ac']}
+    if uploaded(c['image']):
+        b['imgsrc'] = c['image']
+    return b
 
 
 def placed_bars(c):
     """What a placed token of the character should carry: its bars but the current HP."""
     b = bars(c)
-    return {k: b[k] for k in PLACED}
+    return {k: b[k] for k in PLACED if k in b}
 
 
 def img_id(u):
@@ -150,9 +193,10 @@ def make_plan(payload, state):
         plan['items'].append(it)
     for c in payload['characters']:
         ch = state.get('characters', {}).get(c['name'])
-        t = {'character': c['name'], 'image': c['image'], 'bars': bars(c), 'avatar': None, 'defaulttoken': None}
+        art = uploaded(c['image'])
+        t = {'character': c['name'], 'image': c['image'] if art else None, 'bars': bars(c), 'avatar': None, 'defaulttoken': None}
         if ch is not None:
-            t['avatar'] = img_id(ch.get('avatar')) != img_id(c['image'])
+            t['avatar'] = img_id(ch.get('avatar')) != img_id(c['image']) if art else 'art not uploaded'
             dt = ch.get('defaulttoken')
             t['defaulttoken'] = 'none set' if not dt else differs(dt, bars(c))
         plan['tokens'].append(t)
@@ -160,7 +204,8 @@ def make_plan(payload, state):
     for tok in state.get('placed', []):
         if tok['character'] not in chars:
             continue
-        old, new = {k: tok.get(k) for k in PLACED}, placed_bars(chars[tok['character']])
+        new = placed_bars(chars[tok['character']])
+        old = {k: tok.get(k) for k in new}
         plan['placed'].append({'page': tok['page'], 'page_id': tok['page_id'], 'id': tok['id'], 'character': tok['character'],
                                'hp': tok.get('bar1_value'), 'old': old, 'new': new,
                                'status': 'change' if differs(old, new) else 'same'})
@@ -194,11 +239,13 @@ def describe(plan, payload, state, diff_lines=24):
         what = [k for k in ('avatar', 'defaulttoken') if t[k] is True] + (['default token: none set'] if t['defaulttoken'] == 'none set' else [])
         if what:
             out.append('TOKEN    %s: %s (HP %s, AC %s)' % (t['character'], ', '.join(what), t['bars']['bar1_value'], t['bars']['bar2_value']))
+        if t['avatar'] == 'art not uploaded':
+            out.append('ART      %s: art not uploaded: avatar and token images left as is' % t['character'])
     moves = [p for p in plan.get('placed', []) if p['status'] == 'change']
     for p in moves:
         out.append('PLACED   %s on "%s" (token %s): %s; current HP %s left alone' % (
             p['character'], p['page'], p['id'],
-            ', '.join('%s %s -> %s' % (k, p['old'][k], p['new'][k]) for k in PLACED if differs({k: p['old'][k]}, {k: p['new'][k]})),
+            ', '.join('%s %s -> %s' % (k, p['old'][k], p['new'][k]) for k in p['new'] if differs({k: p['old'][k]}, {k: p['new'][k]})),
             p['hp']))
     out.append('dry run: %s; %d of %d placed tokens to change.'
                % (', '.join('%d %s' % (v, k) for k, v in sorted(counts.items())), len(moves), len(plan.get('placed', []))))
@@ -207,18 +254,45 @@ def describe(plan, payload, state, diff_lines=24):
 
 # ---------- the simulated apply (a mirror of js/apply.js) ----------
 
+def js_escape(s):
+    """JavaScript's escape(): one of the ways a store may have URL-encoded a text."""
+    keep = string.ascii_letters + string.digits + '@*_+-./'
+    return ''.join(c if c in keep else '%%%02X' % ord(c) if ord(c) < 256 else '%%u%04X' % ord(c) for c in s)
+
+
+ENCODERS = {'escape': js_escape, 'uri': lambda s: quote(s, safe="-_.!~*'()")}   # escape() and encodeURIComponent()
+
+
 class FakeStore:
     """A stored-state file standing in for the campaign. mangle(text) models a store that changes what it is given;
-    unreadable models one whose stored texts can't be read (the editor's blob reader missing or throwing)."""
-    def __init__(self, state, mangle=None, unreadable=False):
+    unreadable models one whose stored texts can't be read (the editor's blob reader missing or throwing); encoded
+    ('escape' or 'uri') models texts a Mod script stored, which come back URL-encoded. What the store is given back is
+    stored plain, as the editor stores it."""
+    def __init__(self, state, mangle=None, unreadable=False, encoded=None):
         self.state = copy.deepcopy(state)
         self.mangle = mangle
         self.unreadable = unreadable
+        if encoded:
+            for kind, field in (('handouts', 'notes'), ('characters', 'bio')):
+                for item in self.state.get(kind, {}).values():
+                    item[field] = ENCODERS[encoded](item[field])
 
     def read(self, kind, name, field):
         if self.unreadable:
             raise ReadError("can't read %s of %r" % (field, name))
-        return stored(self.state, kind, name, field)
+        v = stored(self.state, kind, name, field)
+        return decode_stored(v) if isinstance(v, str) and field != 'defaulttoken' else v
+
+    def snapshot(self):
+        """What js/apply.js's snapshot() would download from this campaign."""
+        st = {'kit_state': 1, 'campaign': self.state.get('campaign'), 'handouts': {}, 'characters': {},
+              'placed': copy.deepcopy(self.state.get('placed', []))}
+        for name in self.state.get('handouts', {}):
+            st['handouts'][name] = {'notes': self.read('handout', name, 'notes')}
+        for name, ch in self.state.get('characters', {}).items():
+            st['characters'][name] = {'bio': self.read('character', name, 'bio'), 'avatar': ch.get('avatar'),
+                                      'defaulttoken': copy.deepcopy(ch.get('defaulttoken'))}
+        return st
 
     def character(self, name):
         return self.state.get('characters', {}).get(name)
@@ -267,7 +341,7 @@ def simulate(plan, store, dry=False):
             continue
         r = {'character': t['character'], 'avatar': False, 'defaulttoken': False}
         report['tokens'].append(r)
-        if img_id(ch.get('avatar')) != img_id(t['image']):
+        if t['image'] and img_id(ch.get('avatar')) != img_id(t['image']):
             r['avatar'] = True
             token_writes.append(lambda ch=ch, t=t: ch.update(avatar=t['image']))
         dt = dts[t['character']]
@@ -280,7 +354,7 @@ def simulate(plan, store, dry=False):
         if g is None:
             r.update(status='MISSING', why='no longer on its page')
             continue
-        now = {k: g.get(k) for k in PLACED}
+        now = {k: g.get(k) for k in p['new']}
         if not differs(now, p['new']):
             r['status'] = 'already'
         elif differs(now, p['old']):
@@ -304,7 +378,7 @@ def simulate(plan, store, dry=False):
             if r['status'] == 'MISMATCH':
                 r['why'] = 'read back %s after writing %s: the store changed what it was given' % (back[:12], it['new_hash'][:12])
         for r, g, p in placed_writes:
-            r['status'] = 'MISMATCH' if differs({k: g.get(k) for k in PLACED}, p['new']) else 'applied'
+            r['status'] = 'MISMATCH' if differs({k: g.get(k) for k in p['new']}, p['new']) else 'applied'
     return report
 
 
@@ -349,7 +423,7 @@ def verify(payload, state):
     chars = {c['name']: c for c in payload['characters']}
     for tok in state.get('placed', []):
         c = chars.get(tok['character'])
-        if c and differs({k: tok.get(k) for k in PLACED}, placed_bars(c)):
+        if c and differs(tok, placed_bars(c)):
             rows.append(('MISMATCH', 'placed "%s" on "%s"' % (c['name'], tok['page']), 'max HP, AC or image differ from the payload'))
     return rows
 

@@ -1,12 +1,14 @@
 // Runs js/apply.js against a fake campaign built from a state file, the way the browser would, and prints what happened.
-//   node tests/apply_js_harness.js apply PLAN.json STATE.json [--dry] [--mangle] [--unreadable [KEY] | --no-reader] [--campaign N]
-//   node tests/apply_js_harness.js snapshot PAYLOAD.json STATE.json [--unreadable | --no-reader] [--campaign N]
+//   node tests/apply_js_harness.js apply PLAN.json STATE.json [--dry] [--mangle] [--encoded HOW] [--unreadable [KEY] | --no-reader] [--campaign N]
+//   node tests/apply_js_harness.js snapshot PAYLOAD.json STATE.json [--encoded HOW] [--unreadable | --no-reader] [--campaign N]
 // Prints JSON: {report or snapshot, error, state}, where state is the fake campaign afterwards, in the kit's state-file
 // format, and error is the message if the run stopped (with state showing what, if anything, it wrote first).
 //   --dry         kitApply.run(plan, {dry: true})
 //   --mangle      the campaign changes what it is given (as a sanitizing store might): every <strong> becomes <b>
 //   --unreadable  the editor's blob reader throws (only for blob KEY, if given, e.g. defaulttoken); --no-reader  it has none
 //   --campaign N  this page is campaign N (otherwise its campaign number can't be read)
+//   --encoded HOW the notes and bios are stored URL-encoded, as a Mod script leaves them: HOW is escape or uri
+//                 (encodeURIComponent). What apply.js writes is stored plain, as the editor stores it.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -18,6 +20,7 @@ const file = JSON.parse(fs.readFileSync(filePath, 'utf8'));
 const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
 const value = (f) => { const v = flags[flags.indexOf(f) + 1]; return flag(f) && v && !v.startsWith('--') ? v : null; };
 const unreadable = flag('--unreadable') && (value('--unreadable') || true);    // true: every blob; a key: that blob only
+const encode = { escape, uri: encodeURIComponent }[value('--encoded')] || ((t) => t);
 const mangle = flag('--mangle') ? (t) => t.split('<strong>').join('<b>').split('</strong>').join('</b>') : null;
 
 function model(id, attrs, blobs) {
@@ -34,9 +37,9 @@ function model(id, attrs, blobs) {
   if (flag('--no-reader')) delete m._getLatestBlob;
   return m;
 }
-const handouts = Object.entries(st.handouts).map(([name, h]) => model('handout-' + name, { name }, { notes: h.notes }));
+const handouts = Object.entries(st.handouts).map(([name, h]) => model('handout-' + name, { name }, { notes: encode(h.notes) }));
 const characters = Object.entries(st.characters).map(([name, c]) =>
-  model('character-' + name, { name, avatar: c.avatar }, { bio: c.bio, defaulttoken: c.defaulttoken ? JSON.stringify(c.defaulttoken) : '' }));
+  model('character-' + name, { name, avatar: c.avatar }, { bio: encode(c.bio), defaulttoken: c.defaulttoken ? JSON.stringify(c.defaulttoken) : '' }));
 const pages = [];
 for (const t of st.placed || []) {
   let page = pages.find((p) => p.id === t.page_id);

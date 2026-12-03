@@ -5,8 +5,8 @@
   TestSampleEndToEnd  the sample module: generate, check, dry run, simulated apply, verify, and a second dry run that
                       finds nothing left to do
   TestPlants          the planted faults, each caught: a stale section, a replacement that appears twice, a hash
-                      mismatch after apply (plus the stale-payload form of a stale section), a stale placed token and a
-                      campaign that can't be read
+                      mismatch after apply (plus the stale-payload form of a stale section), a stale placed token, a
+                      campaign that can't be read, text a Mod script stored URL-encoded, and art that isn't uploaded
   TestApplyJs         js/apply.js itself, in Node against a fake campaign: its snapshot and apply agree with the Python
                       mirror on the sample, it catches the same plants, and it refuses a campaign it can't identify
                       (skipped when Node is not installed)
@@ -36,6 +36,21 @@ CORLA = 'Corla Fennick (Ranger 3, Hunter)'
 
 def placed(state, name):
     return next(t for t in state['placed'] if t['character'] == name)
+
+
+UPLOADED = 'https://files.d20.io/images/1/corla/max.png?1'
+
+
+def without_art(state):
+    """The campaign as the builder leaves it when no art is uploaded: no avatars and no token images."""
+    st = copy.deepcopy(state)
+    for ch in st['characters'].values():
+        ch['avatar'] = ''
+        if ch.get('defaulttoken'):
+            ch['defaulttoken']['imgsrc'] = ''
+    for t in st['placed']:
+        t['imgsrc'] = ''
+    return st
 
 
 def held(state):
@@ -215,6 +230,47 @@ class TestPlants(unittest.TestCase):
         self.assertIn(rep['placed'][0], P.bad(rep))
         self.assertIn('MISMATCH', [r[0] for r in P.verify(self.payload, store.state) if r[1].startswith('placed')])
 
+    def test_plant_encoded_text(self):
+        """Plant 7: a Mod script stored the texts, so they come back URL-encoded. They snapshot, plan and verify as unchanged."""
+        done = P.FakeStore(self.state)
+        P.simulate(self.plan, done)                                   # a campaign holding exactly the payload
+        plain = P.simulate(self.plan, P.FakeStore(self.state))
+        for how in ('escape', 'uri'):
+            store = P.FakeStore(done.state, encoded=how)
+            self.assertTrue(store.state['handouts']["The Miller's Notice"]['notes'].startswith('%3C'), how)
+            snap = store.snapshot()
+            self.assertEqual(held(snap), held(done.state), how)
+            self.assertTrue(all(it['status'] == 'same' for it in P.make_plan(self.payload, snap)['items']), how)
+            self.assertTrue(all(r[0] == 'OK' for r in P.verify(self.payload, snap)), how)
+            older = P.FakeStore(self.state, encoded=how)               # and the older draft applies as it does stored plain
+            self.assertEqual([r['status'] for r in P.simulate(self.plan, older)['items']], [r['status'] for r in plain['items']], how)
+            self.assertTrue(all(r[0] == 'OK' for r in P.verify(self.payload, older.snapshot())), how)
+        for text in ('<p>50% off</p>', 'Odo %3Cmeans well', '<p>%3C is an encoded &lt;</p>'):
+            self.assertEqual(P.decode_stored(text), text)              # plain text with a '%' is never decoded
+
+    def test_plant_art_not_uploaded(self):
+        """Plant 8: the art isn't uploaded. The dry run says so and the apply leaves avatars and token images as they are."""
+        bare = without_art(self.state)
+        plan = P.make_plan(self.payload, bare)
+        self.assertTrue(all(t['avatar'] == 'art not uploaded' and t['image'] is None and 'imgsrc' not in t['bars'] for t in plan['tokens']))
+        self.assertTrue(all('imgsrc' not in p['new'] for p in plan['placed']))
+        self.assertIn('ART      %s: art not uploaded: avatar and token images left as is' % CORLA, P.describe(plan, self.payload, bare))
+        store = P.FakeStore(bare)
+        P.simulate(plan, store)
+        self.assertEqual({n: c['avatar'] for n, c in store.state['characters'].items()}, {n: '' for n in bare['characters']})
+        self.assertEqual({t['imgsrc'] for t in store.state['placed']}, {''})
+        self.assertFalse([r for r in P.verify(self.payload, store.state) if r[0] != 'OK'])
+        # uploaded art is still planned and applied
+        payload = copy.deepcopy(self.payload)
+        next(c for c in payload['characters'] if c['name'] == CORLA)['image'] = UPLOADED
+        plan = P.make_plan(payload, bare)
+        t = next(t for t in plan['tokens'] if t['character'] == CORLA)
+        self.assertEqual((t['avatar'], t['bars']['imgsrc']), (True, UPLOADED))
+        self.assertEqual(next(p for p in plan['placed'] if p['character'] == CORLA)['new']['imgsrc'], UPLOADED)
+        store = P.FakeStore(bare)
+        P.simulate(plan, store)
+        self.assertEqual((store.state['characters'][CORLA]['avatar'], placed(store.state, CORLA)['imgsrc']), (UPLOADED, UPLOADED))
+
     def test_plant_unreadable_campaign(self):
         """Plant 5: the campaign's texts can't be read. The apply stops with an error and writes nothing."""
         store = P.FakeStore(self.state, unreadable=True)
@@ -243,6 +299,7 @@ class TestApplyJs(unittest.TestCase):
     def test_snapshot_agrees_with_the_campaign(self):
         st = copy.deepcopy(self.state)
         st['handouts']["The Miller's Notice"]['notes'] = ''         # really empty: reads as empty, not as an error
+        st['handouts']['GM: The Wisps']['notes'] = 'Odo %3Cmeans well, 50% of the time'   # plain, with '%': never decoded
         out = self.run_js('snapshot', self.payload, st)
         self.assertIsNone(out['error'])
         snap = out['snapshot']
@@ -307,6 +364,29 @@ class TestApplyJs(unittest.TestCase):
         out = self.run_js('apply', self.plan, self.state, '--unreadable', 'defaulttoken')
         self.assertIn("can't read the defaulttoken of", out['error'] or '')
         self.assertEqual(held(out['state']), held(self.state))
+
+    def test_plant_encoded_text(self):
+        """Text a Mod script stored URL-encoded reads decoded: the snapshot is the plain text, and the apply goes as it does plain."""
+        plain = self.run_js('apply', self.plan, self.state)
+        for how in ('escape', 'uri'):
+            out = self.run_js('snapshot', self.payload, self.state, '--encoded', how)
+            self.assertIsNone(out['error'], how)
+            self.assertEqual(held(out['snapshot']), held(self.state), how)
+            out = self.run_js('apply', self.plan, self.state, '--encoded', how)
+            self.assertEqual([r['status'] for r in out['report']['items']], [r['status'] for r in plain['report']['items']], how)
+            changed = {r['name'] for r in out['report']['items'] if r['status'] == 'applied'}
+            for kind, field in (('handouts', 'notes'), ('characters', 'bio')):
+                for name, v in out['state'][kind].items():
+                    want = plain['state'][kind][name][field]
+                    self.assertEqual(v[field] if name in changed else P.decode_stored(v[field]), want, (how, name))
+
+    def test_art_not_uploaded(self):
+        bare = without_art(self.state)
+        out = self.run_js('apply', P.make_plan(self.payload, bare), bare)
+        self.assertIsNone(out['error'])
+        self.assertEqual({n: c['avatar'] for n, c in out['state']['characters'].items()}, {n: '' for n in bare['characters']})
+        self.assertEqual({t['imgsrc'] for t in out['state']['placed']}, {''})
+        self.assertEqual(placed(out['state'], CORLA)['bar1_max'], 27)          # the bars still change
 
     def test_plant_unknown_campaign(self):
         """A file for one campaign refuses to run where the page's campaign number can't be read, or is another."""

@@ -16,10 +16,11 @@
  *                                   3. checks the result's hash is the plan's new hash (else REFUSED);
  *                                   4. writes it, reads it back and hashes it again (MISMATCH if what landed differs).
  *                                 Then each character's avatar and default token (HP on bar 1, AC on bar 2, the payload's
- *                                 image), and the placed tokens the plan lists: max HP, AC and image, only where the token
+ *                                 image, unless that art isn't uploaded), and the placed tokens the plan lists: max HP, AC and image, only where the token
  *                                 still holds the plan's old values (else STALE). A placed token's current HP is never
  *                                 changed. Missing handouts, characters and tokens are reported, never created (the
  *                                 builder Mod script creates them).
+ * Text a Mod script stored comes back URL-encoded; it's read decoded, so it hashes as the payload does.
  * If the file names a campaign, it runs only in that campaign, and refuses when this page's campaign can't be read.
  * From the console: kitApply.run(plan, {dry: true}) reports and changes nothing; kitApply.run(plan) applies;
  * kitApply.snapshot(payload) returns the state object (and downloads it). window.KIT_DRY = true makes the picker dry.
@@ -36,12 +37,17 @@
     return c;
   };
   const find = (coll, pred) => (coll.models || coll).find(pred);
+  // Text a Mod script stores (obj.set('notes', html)) comes back URL-encoded; text the editor writes comes back plain.
+  // Stored HTML only starts with an encoded '<' when it was encoded, and a plain text that merely contains a '%' is left alone.
+  const ENCODED = /^%3C/i;
+  const decode = (v) => { try { return decodeURIComponent(v); } catch (e) { return unescape(v); } };
   // A stored blob (notes, bio, defaulttoken); a really empty one reads as ''. A read that can't be made is an error, never
   // '': an unreadable text taken for an empty one would plan, and then apply, a whole new text over what is really there.
   const blob = (model, key) => new Promise((resolve, reject) => {
     const fail = (why) => reject(new Error(`can't read the ${key} of "${model.get('name')}": ${why}`));
     if (typeof model._getLatestBlob !== 'function') return fail('this editor has no _getLatestBlob');
-    try { model._getLatestBlob(key, (v) => resolve(v == null ? '' : v)); } catch (e) { fail(e && e.message || String(e)); }
+    const text = (v) => (key !== 'defaulttoken' && typeof v === 'string' && ENCODED.test(v) ? decode(v) : v);
+    try { model._getLatestBlob(key, (v) => resolve(v == null ? '' : text(v))); } catch (e) { fail(e && e.message || String(e)); }
   });
   // what the apply may set on a placed token: its current HP (bar1_value) belongs to the game being played
   const PLACED = ['bar1_max', 'bar2_value', 'imgsrc'];
@@ -155,7 +161,8 @@
       if (!ch) continue;
       const r = { character: t.character, avatar: false, defaulttoken: false };
       report.tokens.push(r);
-      if (imgId(ch.get('avatar')) !== imgId(t.image)) { r.avatar = true; tokenWrites.push(() => ch.save({ avatar: t.image })); }
+      // the plan leaves image null for art that isn't uploaded: the avatar stays as it is
+      if (t.image && imgId(ch.get('avatar')) !== imgId(t.image)) { r.avatar = true; tokenWrites.push(() => ch.save({ avatar: t.image })); }
       const dt = await blob(ch, 'defaulttoken');
       if (dt) {
         let tok = null;
