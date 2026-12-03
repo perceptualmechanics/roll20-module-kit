@@ -174,7 +174,13 @@ def img_id(u):
 
 
 def differs(obj, want):
-    return any(str('' if obj.get(k) is None else obj.get(k)) != str(want[k]) for k in want)
+    """A token's values against the wanted ones. An image is compared as a picture (img_id): Roll20 adds a query of its
+    own to every token's image (thumb.webp?1234567), so the payload's URL never matches the stored one character for
+    character."""
+    def val(k, v):
+        v = str('' if v is None else v)
+        return img_id(v) if k == 'imgsrc' else v
+    return any(val(k, obj.get(k)) != val(k, want[k]) for k in want)
 
 
 # ---------- the dry run ----------

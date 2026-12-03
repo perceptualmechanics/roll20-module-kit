@@ -2,7 +2,8 @@
 
   <command>_build.js       !<command>-build (GM): makes the handouts, the pages with their maps, walls, doors, GM notes and
                            START boxes, every character with its bio and AC/HP bars, and the PCs' tokens and default tokens.
-                           Rerunning it skips what's already built. !<command>-refresh rewrites handout notes and bios from
+                           Rerunning it skips what's already built, piece by piece, so a rerun after the art is uploaded
+                           adds the maps, tokens and avatars the first run skipped. !<command>-refresh rewrites handout notes and bios from
                            the script's data (no fingerprint check: the apply script is the checked path).
   <command>_encounters.js  !<command> (GM): a menu; !<command> start counts rounds from the turn order and runs each
                            encounter's trigger on the page the players are on (reveal GM-layer tokens, roll them in, read-aloud
@@ -21,16 +22,18 @@ BUILD = r"""
   const gm = (h) => sendChat(TITLE, '/w gm ' + h);
   const notUploaded = [];
   const img = (key) => { const u = IMG[key]; if (!uploaded(u) && notUploaded.indexOf(key) < 0) notUploaded.push(key); return u; };
+  // an avatar is set once, when the character has none: one chosen in Roll20 since is the GM's
+  const avatars = [];
+  const avatar = (ch, key) => { if (!ch.get('avatar') && uploaded(img(key))) { ch.set('avatar', IMG[key]); avatars.push(ch.get('name')); } };
   const getChar = (key) => {
     if (chars[key]) return chars[key];
     const n = NPC[key];
     let ch = one('character', n.name);
     if (!ch) {
-      const props = { name: n.name, inplayerjournals: '', controlledby: '' };
-      if (uploaded(img(n.image))) props.avatar = IMG[n.image];
-      ch = createObj('character', props);
+      ch = createObj('character', { name: n.name, inplayerjournals: '', controlledby: '' });
       ch.set('bio', n.bio);
     }
+    avatar(ch, n.image);
     chars[key] = ch; return ch;
   };
   const seg = (s) => s[0] === 'h' ? [s[2] * SQ, s[1] * SQ, s[3] * SQ, s[1] * SQ] : [s[1] * SQ, s[2] * SQ, s[1] * SQ, s[3] * SQ];
@@ -57,6 +60,7 @@ BUILD = r"""
   on('chat:message', (msg) => {
     if (msg.type !== 'api' || msg.content.trim() !== '!' + CMD + '-build' || !playerIsGM(msg.playerid)) return;
     const done = [], missing = [];
+    avatars.length = 0;
     HANDOUTS.forEach(h => {
       if (one('handout', h.name)) return;
       const o = createObj('handout', { name: h.name, inplayerjournals: h.players ? 'all' : '', archived: false });
@@ -67,17 +71,27 @@ BUILD = r"""
       if (!pg) { try { pg = createObj('page', { name: p.name }); } catch (e) { pg = undefined; } }
       if (!pg) { pg = findObjs({ _type: 'page' }).filter(x => /^(New Page|Start)/.test(x.get('name')) && !findObjs({ _type: 'graphic', _pageid: x.id }).length).sort((x, y) => x.get('name').localeCompare(y.get('name')))[0]; if (pg) pg.set('name', p.name); }
       if (!pg) { missing.push(p.name); return; }
-      if (findObjs({ _type: 'graphic', _pageid: pg.id, layer: 'map' }).length || findObjs({ _type: 'path', _pageid: pg.id }).length) return;
-      pg.set({ width: p.width, height: p.height, showgrid: true, snapping_increment: 1, scale_number: 5, scale_units: 'ft' });
-      if (uploaded(img(p.image))) createObj('graphic', { _pageid: pg.id, layer: 'map', imgsrc: IMG[p.image], left: p.width * SQ / 2, top: p.height * SQ / 2, width: p.width * SQ, height: p.height * SQ });
+      // Each piece is made once, on its own: a page drawn before its art was uploaded gets its map and tokens on a rerun.
+      const on = (filter) => findObjs(Object.assign({ _type: 'graphic', _pageid: pg.id }, filter));
+      if (uploaded(img(p.image)) && !on({ layer: 'map' }).length) {
+        createObj('graphic', { _pageid: pg.id, layer: 'map', imgsrc: IMG[p.image], left: p.width * SQ / 2, top: p.height * SQ / 2, width: p.width * SQ, height: p.height * SQ });
+        done.push('the map of ' + p.name);
+      }
+      const listed = {}, placed = {};
       (p.tokens || []).forEach(t => {
         const key = t[0], col = t[1], row = t[2], layer = t[3];
         const n = NPC[key], ch = getChar(key), sz = n.size || 1;
         if (!uploaded(img(n.image))) return;
+        listed[key] = (listed[key] || 0) + 1;
+        if (on({ represents: ch.id }).length >= listed[key]) return;   // this NPC's first listed[key] tokens are on the page
         createObj('graphic', { _pageid: pg.id, layer: layer, imgsrc: IMG[n.image], represents: ch.id, name: n.name, showname: true,
           left: px(col, sz), top: px(row, sz), width: SQ * sz, height: SQ * sz,
           bar1_value: n.hp, bar1_max: n.hp, bar2_value: n.ac, showplayers_name: false });
+        placed[n.name] = (placed[n.name] || 0) + 1;
       });
+      Object.keys(placed).forEach(name => done.push(name + (placed[name] > 1 ? ' x' + placed[name] : '')));
+      if (findObjs({ _type: 'path', _pageid: pg.id }).length) return;      // walls, doors, notes and START are drawn
+      pg.set({ width: p.width, height: p.height, showgrid: true, snapping_increment: 1, scale_number: 5, scale_units: 'ft' });
       dress(pg, p);
       if (p.start) {
         const b = p.start, w = (b[2] - b[0]) * SQ, h = (b[3] - b[1]) * SQ;
@@ -93,17 +107,18 @@ BUILD = r"""
     PCS.forEach((c, i) => {
       let ch = one('character', c.name);
       if (!ch) {
-        const props = { name: c.name, inplayerjournals: 'all', controlledby: '' };
-        if (uploaded(img(c.image_key))) props.avatar = c.image;
-        ch = createObj('character', props); ch.set('bio', c.bio); done.push(c.token);
+        ch = createObj('character', { name: c.name, inplayerjournals: 'all', controlledby: '' }); ch.set('bio', c.bio); done.push(c.token);
       }
+      avatar(ch, c.image_key);
       const spot = home && (home.pc_spots || [])[i];
       if (!pg1 || !spot || !uploaded(c.image) || findObjs({ _type: 'graphic', _pageid: pg1.id, represents: ch.id }).length) return;
       const tok = createObj('graphic', { _pageid: pg1.id, layer: 'objects', imgsrc: c.image, represents: ch.id, name: c.token, showname: true,
         left: px(spot[0], 1), top: px(spot[1], 1), width: SQ, height: SQ, bar1_value: c.hp, bar1_max: c.hp, bar2_value: c.ac,
         showplayers_name: true, showplayers_bar1: true });
       try { setDefaultTokenForCharacter(ch, tok); } catch (e) { log('default token: ' + e); }
+      done.push('the token of ' + c.token);
     });
+    if (avatars.length) done.push('avatars for ' + avatars.join(', '));
     if (pg1) Campaign().set('playerpageid', pg1.id);
     gm('Built: ' + (done.join(', ') || 'nothing new')
       + (missing.length ? '. <b>Not enough blank pages.</b> Add pages (New Page 1, 2...) or make pages named exactly: ' + missing.join(', ') : '')

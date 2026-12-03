@@ -79,8 +79,12 @@
     }
     return [text, null];
   };
-  const differs = (obj, want) => Object.keys(want).some((k) => String(obj[k] == null ? '' : obj[k]) !== String(want[k]));
+  // an avatar or token image is the same picture at any size and with any query Roll20 adds (thumb.webp?1234567)
   const imgId = (u) => String(u || '').replace(/\/(max|med|thumb|original)\.(webp|png|jpg|jpeg|gif)/, '/*.$2').replace(/\?.*$/, '');
+  const differs = (obj, want) => Object.keys(want).some((k) => {
+    const val = (v) => (k === 'imgsrc' ? imgId(v) : String(v == null ? '' : v));
+    return val(obj[k]) !== val(want[k]);
+  });
   const model = (camp, kind, name) => find(kind === 'handout' ? camp.handouts : camp.characters, (x) => x.get('name') === name);
   const checkCampaign = (p) => {
     if (!p.campaign) return;

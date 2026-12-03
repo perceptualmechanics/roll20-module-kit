@@ -1,15 +1,17 @@
-// Runs a builder Mod script (out/<command>_build.js) against a fake Roll20 Mod sandbox, the way the campaign would, and
-// prints every object it made.
-//   node tests/build_js_harness.js BUILD.js COMMAND...
-// Each COMMAND is typed in chat by the GM, in order (e.g. !mill-build !mill-refresh). Prints JSON:
+// Runs builder Mod scripts (out/<command>_build.js) against a fake Roll20 Mod sandbox, the way the campaign would, and
+// prints every object they made.
+//   node tests/build_js_harness.js BUILD.js COMMAND... [-- BUILD2.js COMMAND...]
+// Each COMMAND is typed in chat by the GM, in order (e.g. !mill-build !mill-refresh). After a --, the next script
+// replaces the last in the same campaign, as reinstalling a rebuilt script does. Prints JSON:
 // {objects: [{id, type, props}], chat: [text], playerpageid}. props holds what the script set, with a character's
 // default token (from setDefaultTokenForCharacter) as props.defaulttoken, the token's props at that moment.
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
 
-const [buildPath, ...commands] = process.argv.slice(2);
-const objects = [], chat = [], handlers = {};
+const runs = process.argv.slice(2).join('\n').split(/\n--\n/).map((r) => r.split('\n'));
+const objects = [], chat = [];
+let handlers = {};
 let next = 1, playerpageid = null;
 
 function obj(type, props) {
@@ -35,7 +37,11 @@ const sandbox = {
   log: () => {},
   state: {},
 };
-vm.runInContext(fs.readFileSync(buildPath, 'utf8'), vm.createContext(sandbox));
-(handlers.ready || []).forEach((fn) => fn());
-for (const content of commands) (handlers['chat:message'] || []).forEach((fn) => fn({ type: 'api', content, playerid: 'gm' }));
+const ctx = vm.createContext(sandbox);
+for (const [buildPath, ...commands] of runs) {
+  handlers = {};
+  vm.runInContext(fs.readFileSync(buildPath, 'utf8'), ctx);
+  (handlers.ready || []).forEach((fn) => fn());
+  for (const content of commands) (handlers['chat:message'] || []).forEach((fn) => fn({ type: 'api', content, playerid: 'gm' }));
+}
 process.stdout.write(JSON.stringify({ objects: objects.map(({ id, type, props }) => ({ id, type, props })), chat, playerpageid }));

@@ -7,13 +7,14 @@
                       finds nothing left to do
   TestPlants          the planted faults, each caught: a stale section, a replacement that appears twice, a hash
                       mismatch after apply (plus the stale-payload form of a stale section), a stale placed token, a
-                      campaign that can't be read, text a Mod script stored URL-encoded, art that isn't uploaded, and a
-                      default token or avatar changed after the dry run
+                      campaign that can't be read, text a Mod script stored URL-encoded, art that isn't uploaded, a
+                      default token or avatar changed after the dry run, and token images that differ only by Roll20's query
   TestApplyJs         js/apply.js itself, in Node against a fake campaign: its snapshot and apply agree with the Python
                       mirror on the sample, it catches the same plants, it refuses a campaign it can't identify, and a
                       read that never answers stops it (skipped when Node is not installed)
   TestBuilderJs       the builder Mod script itself, in Node against a fake Mod sandbox: the bios and notes it writes are
-                      the payload's, and with art uploaded it places every token and sets the PCs' default tokens
+                      the payload's, and with art uploaded, on a first build or a rerun, it places every token and sets
+                      the PCs' default tokens and every avatar, once
 """
 import copy
 import json
@@ -56,6 +57,22 @@ def without_art(state):
     for t in st['placed']:
         t['imgsrc'] = ''
     return st
+
+
+def with_art(payload, state, query=lambda i: ''):
+    """The payload with every image uploaded, and the campaign holding it as Roll20 does: each token's image with a
+    cache-busting query of Roll20's own (query(i) for the i-th token)."""
+    payload, st = copy.deepcopy(payload), copy.deepcopy(state)
+    for c in payload['characters']:
+        c['image'] = 'https://files.d20.io/images/%d/%s/thumb.webp' % (len(c['name']), c['key'])
+    img = {c['name']: c['image'] for c in payload['characters']}
+    for i, (name, ch) in enumerate(st['characters'].items()):
+        ch['avatar'] = img[name] + query(100 + i)
+        if ch.get('defaulttoken'):
+            ch['defaulttoken']['imgsrc'] = img[name] + query(200 + i)
+    for i, t in enumerate(st['placed']):
+        t['imgsrc'] = img[t['character']] + query(i)
+    return payload, st
 
 
 def held(state):
@@ -339,6 +356,19 @@ class TestPlants(unittest.TestCase):
         self.assertEqual(next(r for r in rep['tokens'] if r['character'] == CORLA)['avatar'], 'STALE')
         self.assertEqual(store.state['characters'][CORLA]['avatar'], picked['characters'][CORLA]['avatar'])
 
+    def test_plant_image_query(self):
+        """Plant 10: Roll20 adds a query of its own to every token's image (thumb.webp?1234567). The same picture with
+        another query is no change: the plan has none, the apply takes none for STALE, and verify passes."""
+        payload, st = with_art(self.payload, self.state, query=lambda i: '?%d' % (1000 + i))
+        plan = P.make_plan(payload, st)
+        self.assertFalse([t for t in plan['tokens'] if t['avatar'] is True or (t['defaulttoken'] is True and t['character'] != CORLA)])
+        self.assertEqual([(p['character'], sorted(k for k in p['new'] if P.differs({k: p['old'][k]}, {k: p['new'][k]})))
+                          for p in plan['placed'] if p['status'] == 'change'], [(CORLA, ['bar1_max'])])
+        _, later = with_art(self.payload, self.state, query=lambda i: '?%d' % (5000 + i))   # a fresh query since the dry run
+        store = P.FakeStore(later)
+        self.assertEqual(P.bad(P.simulate(plan, store)), [])
+        self.assertTrue(all(r[0] == 'OK' for r in P.verify(payload, store.state)))
+
     def test_plant_unreadable_campaign(self):
         """Plant 5: the campaign's texts can't be read. The apply stops with an error and writes nothing."""
         store = P.FakeStore(self.state, unreadable=True)
@@ -461,6 +491,15 @@ class TestApplyJs(unittest.TestCase):
         self.assertEqual(next(r for r in out['report']['tokens'] if r['character'] == CORLA)['defaulttoken'], 'STALE')
         self.assertEqual(out['state']['characters'][CORLA]['defaulttoken']['bar1_max'], 24)          # untouched
 
+    def test_image_query(self):
+        """A token image that differs only by Roll20's query is the same image to apply.js, as to the plan."""
+        payload, st = with_art(self.payload, self.state, query=lambda i: '?%d' % (1000 + i))
+        _, later = with_art(self.payload, self.state, query=lambda i: '?%d' % (5000 + i))
+        out = self.run_js('apply', P.make_plan(payload, st), later)
+        self.assertIsNone(out['error'])
+        self.assertEqual([r['status'] for r in out['report']['placed']], ['applied'])
+        self.assertFalse([r for r in out['report']['tokens'] if r['defaulttoken'] in P.BAD or r['avatar'] in P.BAD])
+
     def stale_token(self):
         st = copy.deepcopy(self.state)
         st['characters'][CORLA]['defaulttoken']['bar2_value'] = 17
@@ -504,11 +543,41 @@ class TestBuilderJs(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def build(self, *commands):
-        r = subprocess.run([NODE, os.path.join(HERE, 'build_js_harness.js'), os.path.join(self.m.out, 'mill_build.js')] + list(commands),
+    def build(self, *commands, script=None):
+        r = subprocess.run([NODE, os.path.join(HERE, 'build_js_harness.js'), script or os.path.join(self.m.out, 'mill_build.js')] + list(commands),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
+
+    def upload_art(self):
+        """module.json with every image in the library, rebuilt; returns the payload."""
+        path = os.path.join(self.folder, 'module.json')
+        cfg = P.load(path)
+        cfg['images'] = {k: '%d/%s/thumb.png?1' % (i + 1, k) for i, k in enumerate(cfg['images'])}
+        P.save(path, cfg)
+        return Module(self.folder).build()
+
+    def test_rerun_after_the_art_is_uploaded(self):
+        """Built without art, then rebuilt with it and reinstalled: the rerun adds the map, every token, the default tokens
+        and the avatars, once, and says so; walls and notes aren't drawn twice. A third run adds nothing."""
+        bare = os.path.join(self.tmp, 'bare_build.js')
+        shutil.copy(os.path.join(self.m.out, 'mill_build.js'), bare)
+        alone = self.build('!mill-build', script=bare)
+        payload = self.upload_art()
+        art = os.path.join(self.m.out, 'mill_build.js')
+        fresh = self.build('!mill-build')
+        out = self.build('!mill-build', '--', art, '!mill-build', script=bare)
+        kinds = lambda o: sorted((x['type'], x['props'].get('layer', '')) for x in o['objects'])
+        self.assertEqual(kinds(out), kinds(fresh))                     # the same pieces as a build with the art from the start
+        self.assertEqual([x for x in kinds(out) if x[0] == 'path'], [x for x in kinds(alone) if x[0] == 'path'])
+        chars = {o['props']['name']: o['props'] for o in out['objects'] if o['type'] == 'character'}
+        self.assertEqual({n: c.get('avatar') for n, c in chars.items()}, {c['name']: c['image'] for c in payload['characters']})
+        said = out['chat'][-1]
+        for what in ('map', 'Lantern Wisp x3', 'Odo Brannock', 'Corla Fennick', 'avatars'):
+            self.assertIn(what, said)
+        again = self.build('!mill-build', '--', art, '!mill-build', '!mill-build', script=bare)
+        self.assertEqual(kinds(again), kinds(out))
+        self.assertIn('Built: nothing new', again['chat'][-1])
 
     def test_bios_agree_with_the_payload(self):
         """Every bio the builder writes, on build and on refresh, is the payload's: the plan and verify compare against it."""
@@ -521,11 +590,7 @@ class TestBuilderJs(unittest.TestCase):
 
     def test_tokens_with_art_uploaded(self):
         """With the art uploaded: the map, the PCs' tokens and default tokens, the wisps on the GM layer and Odo."""
-        path = os.path.join(self.folder, 'module.json')
-        cfg = P.load(path)
-        cfg['images'] = {k: '%d/%s/thumb.png?1' % (i + 1, k) for i, k in enumerate(cfg['images'])}
-        P.save(path, cfg)
-        payload = Module(self.folder).build()
+        payload = self.upload_art()
         out = self.build('!mill-build')
         self.assertNotIn('not uploaded', ' '.join(out['chat']))
         chars = {o['id']: o['props'] for o in out['objects'] if o['type'] == 'character'}
