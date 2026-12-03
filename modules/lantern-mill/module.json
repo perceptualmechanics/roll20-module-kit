@@ -1,0 +1,48 @@
+{
+ "kit_module": 1,
+ "title": "The Lantern Mill",
+ "command": "mill",
+ "campaign": null,
+ "image_base": "https://files.d20.io/images/",
+ "images": {
+  "mill_yard": "UPLOAD:maps/mill_yard_20x14.png",
+  "pc_corla": "UPLOAD:tokens/pc_corla.png",
+  "pc_tobin": "UPLOAD:tokens/pc_tobin.png",
+  "pc_isolde": "UPLOAD:tokens/pc_isolde.png",
+  "wisp": "UPLOAD:tokens/wisp.png",
+  "odo": "UPLOAD:tokens/odo.png"
+ },
+ "gm_script": {"name": "GM: The Lantern Mill (script)", "source": "adventure.md"},
+ "handouts": [
+  {"name": "The Miller's Notice", "source": "handouts/notice.md", "players": true},
+  {"name": "GM: The Wisps", "source": "adventure.md", "section": "### The Wisps", "players": false}
+ ],
+ "pcs": [
+  {"source": "characters/corla.md", "image": "pc_corla"},
+  {"source": "characters/tobin.md", "image": "pc_tobin"},
+  {"source": "characters/isolde.md", "image": "pc_isolde"}
+ ],
+ "npc_note": "<p><i>AC and HP are on the token bars (bar 1 HP, bar 2 AC). Use any stat block you like for the rest.</i></p>",
+ "npcs": {
+  "wisp": {"name": "Lantern Wisp", "image": "wisp", "ac": 13, "hp": 9, "size": 1,
+           "note": "A lantern's flame with a will of its own. Flits 40 ft. (hover). Touch: +5 to hit, 1d6 + 3 fire. Goes for whoever carries a light; ignores the unlit unless attacked."},
+  "odo": {"name": "Odo Brannock", "image": "odo", "ac": 10, "hp": 6, "size": 1,
+          "note": "The miller. Tired, polite, hiding the story of the lanterns he left burning in the flood."}
+ },
+ "pages": [
+  {"name": "1 · The Mill Yard", "image": "mill_yard", "width": 20, "height": 14,
+   "tokens": [["wisp", 3, 2, "gmlayer"], ["wisp", 5, 3, "gmlayer"], ["wisp", 4, 5, "gmlayer"], ["odo", 7, 12, "objects"]],
+   "start": [1, 10, 5, 13],
+   "pc_spots": [[2, 12], [3, 12], [4, 12]],
+   "walls": [["h", 6, 12, 19], ["h", 12, 12, 19], ["v", 12, 6, 9], ["v", 12, 10, 12], ["v", 19, 6, 12]],
+   "doors": [["v", 12, 9, 10, true]],
+   "notes": [[3.5, 6.6, "Wisps rise from the pond on round 2"], [17.6, 8.2, "Rotten loft ladder: three old lanterns"], [13.4, 9.5, "Door: Odo's key or DC 13"]]}
+ ],
+ "player_page": "1 · The Mill Yard",
+ "encounters": [
+  {"page": "1 · The Mill Yard", "round": 2, "reveal": "Lantern Wisp", "initiative": 3, "count": 0,
+   "say": "Three small lights lift off the millpond and come drifting toward the torchlight.",
+   "gm": "Dousing the three lanterns in the loft ends the fight at once."}
+ ],
+ "demo_state": "fake_state.json"
+}

@@ -1,0 +1,68 @@
+{
+ "kit_state": 1,
+ "campaign": null,
+ "taken": "2026-01-01T00:00:00+00:00 (fake)",
+ "handouts": {
+  "GM: The Lantern Mill (script)": {
+   "notes": "<h1>The Lantern Mill</h1>\n<p>A short placeholder adventure for three 3rd-level characters, about two hours of play. It exists to show the kit working end to end; replace every word of it with your own.</p>\n<h2>What You Need to Know</h2>\n<ul>\n<li><strong>Dunmere</strong> is a river village with one inn, one bridge and one mill.</li>\n<li><strong>The mill</strong> has stood idle for a month. Every night since, small lights have drifted over the millpond, and the miller, <strong>Odo Brannock</strong>, has stopped sleeping.</li>\n<li><strong>The lights</strong> are lantern wisps: the old mill lanterns, left lit and forgotten in the flood a month ago, that woke up hungry. They want oil and warmth, and they treat anyone carrying a light as a rival.</li>\n</ul>\n<h2>Scene 1: The Miller's Request</h2>\n<p>The characters meet Odo in the common room of the inn. He is tired, polite and embarrassed to be asking.</p>\n<ul>\n<li>He offers <strong>20 silver each</strong> to spend one night at the mill and tell him what the lights are.</li>\n<li>He hands over the <strong>Miller's Notice</strong> (give the players that handout) and the key to the mill door.</li>\n<li>If the characters ask about the flood, he admits he left the lanterns burning in the loft the night the water rose. He has not said so to anyone else.</li>\n</ul>\n<p>A DC 12 Wisdom (Insight) check shows he is hiding something; asking gently is enough to get the story about the lanterns.</p>\n<h2>Scene 2: The Mill Yard at Night</h2>\n<p>Move the players to the page <strong>1 · The Mill Yard</strong>. They arrive at dusk; the wheel is still and the pond is flat.</p>\n<ol>\n<li>Let them explore. The mill door is locked (Odo's key, or DC 15 thieves' tools). Inside, the loft ladder is rotten: a character who climbs it without testing it falls 10 feet (1d6 bludgeoning).</li>\n<li>The first time anyone lights a torch or lantern in the yard, start combat. On <strong>round 2</strong> the three wisps rise from the pond (the encounter script reveals them and rolls their initiative).</li>\n<li>Putting the old lanterns out for good ends the fight at once: the lanterns hang in the loft, and a character there can douse one as an action.</li>\n</ol>\n<h3>The Wisps</h3>\n<ul>\n<li>Each wisp is a lantern's flame with a will of its own. It drifts, it flickers, and it hates the dark less than it hates a rival light.</li>\n<li>A wisp ignores anyone who carries no light, unless that person attacks it.</li>\n<li>A wisp reduced to 0 hit points gutters out and leaves a cold, smoky lantern glass behind.</li>\n<li>If the characters douse all three lanterns in the loft, every wisp still in the yard goes out with a sigh.</li>\n</ul>\n<h3>Ending</h3>\n<p>Odo pays in full, and adds a sack of flour if the lanterns were doused rather than the wisps destroyed. The mill turns again by the end of the week.</p>"
+  },
+  "The Miller's Notice": {
+   "notes": "<h1>The Miller's Notice</h1>\n<p><em>Pinned to the inn door, in a careful hand:</em></p>\n<blockquote>\n<p><strong>WANTED:</strong> sensible folk, not easily frightened, to keep watch one night at the Dunmere mill.</p>\n<p>Lights have been seen on the millpond. No harm done yet.</p>\n<p><strong>20 silver each</strong> for the night, paid in the morning. Ask for Odo at the inn.</p>\n</blockquote>"
+  },
+  "GM: The Wisps": {
+   "notes": "<ul>\n<li>Each wisp is a lantern's flame with a will of its own. It drifts, it flickers, and it hates the dark less than it hates a rival light.</li>\n<li>A wisp ignores anyone who carries no light, unless that person attacks it.</li>\n<li>A wisp reduced to 0 hit points gutters out and leaves a cold, smoky lantern glass behind.</li>\n</ul>"
+  }
+ },
+ "characters": {
+  "Corla Fennick (Ranger 3, Hunter)": {
+   "bio": "<p><strong>AC</strong> 15 · <strong>Hit Points</strong> 24 · <strong>Speed</strong> 30 ft. · <strong>Initiative</strong> +3</p>\n<p>A trapper from upriver who came to Dunmere to sell pelts and stayed for the bread.</p>\n<table>\n<thead>\n<tr>\n<th>Str</th>\n<th>Dex</th>\n<th>Con</th>\n<th>Int</th>\n<th>Wis</th>\n<th>Cha</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>12</td>\n<td>16</td>\n<td>14</td>\n<td>10</td>\n<td>14</td>\n<td>8</td>\n</tr>\n</tbody>\n</table>\n<ul>\n<li><strong>Longbow.</strong> +5 to hit, range 150/600 ft., 1d8 + 3 piercing.</li>\n<li><strong>Shortswords.</strong> +5 to hit, 1d6 + 3 piercing; a second attack with the off hand as a bonus action.</li>\n<li><strong>Hunter's Mark</strong> (2 uses a long rest).</li>\n</ul>\n<p><strong>What she wants tonight:</strong> to see what the lights are before anyone else does.</p>",
+   "avatar": "UPLOAD:tokens/pc_corla.png",
+   "defaulttoken": {
+    "bar1_value": 24,
+    "bar1_max": 24,
+    "bar2_value": 15,
+    "imgsrc": "UPLOAD:tokens/pc_corla.png"
+   }
+  },
+  "Brother Tobin Ashe (Cleric 3, Life Domain)": {
+   "bio": "<p><strong>AC</strong> 18 · <strong>Hit Points</strong> 24 · <strong>Speed</strong> 30 ft. · <strong>Initiative</strong> +0</p>\n<p>The village's young priest, who blesses the bread and suspects the mill of being haunted.</p>\n<table>\n<thead>\n<tr>\n<th>Str</th>\n<th>Dex</th>\n<th>Con</th>\n<th>Int</th>\n<th>Wis</th>\n<th>Cha</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>14</td>\n<td>10</td>\n<td>14</td>\n<td>10</td>\n<td>16</td>\n<td>12</td>\n</tr>\n</tbody>\n</table>\n<ul>\n<li><strong>Mace.</strong> +4 to hit, 1d6 + 2 bludgeoning.</li>\n<li><strong>Spells</strong> (save DC 13): <em>sacred flame</em>, <em>cure wounds</em>, <em>bless</em>, <em>spiritual weapon</em>.</li>\n<li><strong>Turn Undead</strong> (once a short rest). It does nothing to a wisp; he will try anyway.</li>\n</ul>\n<p><strong>What he wants tonight:</strong> to bring Odo some peace.</p>",
+   "avatar": "UPLOAD:tokens/pc_tobin.png",
+   "defaulttoken": {
+    "bar1_value": 24,
+    "bar1_max": 24,
+    "bar2_value": 18,
+    "imgsrc": "UPLOAD:tokens/pc_tobin.png"
+   }
+  },
+  "Isolde Thornbury (Wizard 3, Evoker)": {
+   "bio": "<p><strong>AC</strong> 12 · <strong>Hit Points</strong> 17 · <strong>Speed</strong> 30 ft. · <strong>Initiative</strong> +2</p>\n<p>A scholar of lamps and lights, passing through on her way to a library that may not exist.</p>\n<table>\n<thead>\n<tr>\n<th>Str</th>\n<th>Dex</th>\n<th>Con</th>\n<th>Int</th>\n<th>Wis</th>\n<th>Cha</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>8</td>\n<td>14</td>\n<td>12</td>\n<td>16</td>\n<td>12</td>\n<td>12</td>\n</tr>\n</tbody>\n</table>\n<ul>\n<li><strong>Spells</strong> (save DC 13, +5 to hit): <em>ray of frost</em>, <em>light</em>, <em>shield</em>, <em>magic missile</em>, <em>misty step</em>.</li>\n<li><strong>Quarterstaff.</strong> +1 to hit, 1d6 - 1 bludgeoning.</li>\n</ul>\n<p><strong>What she wants tonight:</strong> one of the wisps, alive, in a jar.</p>",
+   "avatar": "UPLOAD:tokens/pc_isolde.png",
+   "defaulttoken": {
+    "bar1_value": 17,
+    "bar1_max": 17,
+    "bar2_value": 12,
+    "imgsrc": "UPLOAD:tokens/pc_isolde.png"
+   }
+  },
+  "Lantern Wisp": {
+   "bio": "<p><b>AC 13, HP 9</b></p><p>A lantern's flame with a will of its own. Flits 40 ft. (hover). Touch: +5 to hit, 1d6 + 3 fire. Goes for whoever carries a light; ignores the unlit unless attacked.</p><p><i>AC and HP are on the token bars (bar 1 HP, bar 2 AC). Use any stat block you like for the rest.</i></p>",
+   "avatar": "UPLOAD:tokens/wisp.png",
+   "defaulttoken": {
+    "bar1_value": 9,
+    "bar1_max": 9,
+    "bar2_value": 13,
+    "imgsrc": "UPLOAD:tokens/wisp.png"
+   }
+  },
+  "Odo Brannock": {
+   "bio": "<p><b>AC 10, HP 6</b></p><p>The miller. Tired, polite, hiding the story of the lanterns he left burning in the flood.</p><p><i>AC and HP are on the token bars (bar 1 HP, bar 2 AC). Use any stat block you like for the rest.</i></p>",
+   "avatar": "UPLOAD:tokens/odo.png",
+   "defaulttoken": {
+    "bar1_value": 6,
+    "bar1_max": 6,
+    "bar2_value": 10,
+    "imgsrc": "UPLOAD:tokens/odo.png"
+   }
+  }
+ }
+}
