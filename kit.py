@@ -10,7 +10,7 @@
                        [--plan PLAN] [--out AFTER.json] [--dry]  writes the state after (default out/state_after.json)
     python3 kit.py verify MODULE_DIR --state STATE.json       every stored item's hash is the payload's?
     python3 kit.py demo [MODULE_DIR]                          the sample end to end: build, check, plan, simulate, verify
-    python3 kit.py test                                       every test, the eight plants among them
+    python3 kit.py test                                       every test, the nine plants among them
 
 Exit 0 when clean, 1 when something is stale, refused, mismatched or missing, 2 when a step couldn't run.
 """
@@ -28,7 +28,12 @@ SAMPLE = os.path.join(HERE, 'modules', 'lantern-mill')
 
 
 def opt(argv, k, d=None):
-    return argv[argv.index(k) + 1] if k in argv else d
+    if k not in argv:
+        return d
+    i = argv.index(k) + 1
+    if i == len(argv) or argv[i].startswith('--'):
+        raise SystemExit('%s needs a value' % k)
+    return argv[i]
 
 
 def cmd_build(folder):

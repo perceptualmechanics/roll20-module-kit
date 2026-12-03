@@ -164,12 +164,12 @@ class Module:
         handouts = self.handouts()
         chars = self.pcs()
         img = {k: self.image(k) for k in c.get('images', {})}
-        npc = {k: dict(v, size=v.get('size', 1)) for k, v in c.get('npcs', {}).items()}
+        npc = {k: dict(v, size=v.get('size', 1), bio=self.npc_bio(v)) for k, v in c.get('npcs', {}).items()}   # one bio template: the payload's
         build = modjs.script(
             '// %s: one-time builder (made by the Roll20 module kit from module.json; rebuild, then reinstall).\n'
             '// Type !%s-build in chat as GM. Safe to run more than once: it skips what is built. !%s-refresh rewrites notes and bios.'
             % (title, cmd, cmd),
-            dict(UPLOADED=UPLOADED, TITLE=title, CMD=cmd, IMG=img, NPC=npc, NOTE=c.get('npc_note', ''), PAGES=c.get('pages', []), PCS=chars,
+            dict(UPLOADED=UPLOADED, TITLE=title, CMD=cmd, IMG=img, NPC=npc, PAGES=c.get('pages', []), PCS=chars,
                  HANDOUTS=handouts, PLAYER_PAGE=c.get('player_page', '')),
             modjs.BUILD)
         enc = modjs.script(

@@ -3,25 +3,56 @@
 The source tooling used the third-party `markdown` package with its `tables` extension, after doubling 2-space list
 indents so nested lists nest. This is a small stand-in that covers what handouts and character sheets use:
 ATX headings, paragraphs, **bold**, *italic*, `code`, [links](url), bullet and numbered lists (nested by indent),
-pipe tables, blockquotes and horizontal rules. Anything else passes through as paragraph text, HTML-escaped.
+pipe tables, blockquotes and horizontal rules. Anything else passes through as paragraph text, HTML-escaped. A link is
+made only to a web, mail or relative address, its URL escaped as an attribute; any other stays as its escaped text.
 The output is deterministic, which is what the fingerprints need.
 """
 import html
 import re
 
-_INLINE = [
-    (re.compile(r'`([^`]+)`'), lambda m: '<code>' + m.group(1) + '</code>'),
-    (re.compile(r'\*\*(.+?)\*\*'), lambda m: '<strong>' + m.group(1) + '</strong>'),
-    (re.compile(r'(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])'), lambda m: '<em>' + m.group(1) + '</em>'),
-    (re.compile(r'(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])'), lambda m: '<em>' + m.group(1) + '</em>'),
-    (re.compile(r'\[([^\]]+)\]\(([^)\s]+)\)'), lambda m: '<a href="%s">%s</a>' % (m.group(2), m.group(1))),
+_CODE = re.compile(r'`([^`]+)`')
+_LINK = re.compile(r'\[([^\]]+)\]\(([^)\s]+)\)')
+_EMPHASIS = [
+    (re.compile(r'\*\*(.+?)\*\*'), r'<strong>\1</strong>'),
+    (re.compile(r'(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])'), r'<em>\1</em>'),
+    (re.compile(r'(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])'), r'<em>\1</em>'),
 ]
+_SCHEME = re.compile(r'^([A-Za-z][A-Za-z0-9+.-]*):')
+SAFE_SCHEMES = ('http', 'https', 'mailto')   # a link elsewhere (javascript:, data:) would run or load in the reader's tab
+_HELD = re.compile('\x00(\\d+)\x00')
+
+
+def safe_url(url):
+    """A web, mail or relative link, with no control characters (a browser drops those from a scheme)."""
+    m = _SCHEME.match(url)
+    return (not m or m.group(1).lower() in SAFE_SCHEMES) and not re.search(r'[\x00-\x1f\x7f]', url)
+
+
+def _emphasis(text):
+    for rx, sub in _EMPHASIS:
+        text = rx.sub(sub, text)
+    return text
 
 
 def inline(text):
-    text = html.escape(text, quote=False)
-    for rx, fn in _INLINE:
-        text = rx.sub(fn, text)
+    """Code spans first, literal; then links, whose URL becomes an escaped attribute; then emphasis on the rest. Each
+    finished piece is held out of the later rules behind a NUL-delimited index, so no rule runs inside another's output."""
+    held = []
+
+    def hold(s):
+        held.append(s)
+        return '\x00%d\x00' % (len(held) - 1)
+
+    text = text.replace('\x00', '\ufffd')
+    text = _CODE.sub(lambda m: hold('<code>' + html.escape(m.group(1), quote=False) + '</code>'), text)
+
+    def link(m):
+        if not safe_url(m.group(2)):
+            return m.group(0)
+        return hold('<a href="%s">%s</a>' % (html.escape(m.group(2)), _emphasis(html.escape(m.group(1), quote=False))))
+    text = _emphasis(html.escape(_LINK.sub(link, text), quote=False))
+    while _HELD.search(text):             # a link's label may hold a code span
+        text = _HELD.sub(lambda m: held[int(m.group(1))], text)
     return text
 
 
@@ -60,11 +91,16 @@ def _list(lines):
             items[-1][2] += ' ' + ln.strip()
 
     def render(i, indent):
+        """The list at this indent from item i. A change between numbered and bulleted closes it and opens the other
+        kind, as CommonMark does."""
         ordered = items[i][1]
         out = ['<ol>' if ordered else '<ul>']
         while i < len(items) and items[i][0] >= indent:
             if items[i][0] > indent:   # deeper than a sibling with no parent at this level: treat as a sibling
                 indent = items[i][0]
+            if items[i][1] != ordered:
+                out += ['</ol>' if ordered else '</ul>', '<ul>' if ordered else '<ol>']
+                ordered = items[i][1]
             text = inline(items[i][2])
             i += 1
             if i < len(items) and items[i][0] > indent:

@@ -1,15 +1,19 @@
 """Every test, run with: python3 kit.py test
 
-  TestMarkdown        the standard-library Markdown converter on what handouts use
+  TestMarkdown        the standard-library Markdown converter on what handouts use, links and code spans among them
   TestEdits           the minimal replacements always reach the new text, each `old` unique when applied
+  TestCli             an option given without its value is an error, not a crash
   TestSampleEndToEnd  the sample module: generate, check, dry run, simulated apply, verify, and a second dry run that
                       finds nothing left to do
   TestPlants          the planted faults, each caught: a stale section, a replacement that appears twice, a hash
                       mismatch after apply (plus the stale-payload form of a stale section), a stale placed token, a
-                      campaign that can't be read, text a Mod script stored URL-encoded, and art that isn't uploaded
+                      campaign that can't be read, text a Mod script stored URL-encoded, art that isn't uploaded, and a
+                      default token or avatar changed after the dry run
   TestApplyJs         js/apply.js itself, in Node against a fake campaign: its snapshot and apply agree with the Python
-                      mirror on the sample, it catches the same plants, and it refuses a campaign it can't identify
-                      (skipped when Node is not installed)
+                      mirror on the sample, it catches the same plants, it refuses a campaign it can't identify, and a
+                      read that never answers stops it (skipped when Node is not installed)
+  TestBuilderJs       the builder Mod script itself, in Node against a fake Mod sandbox: the bios and notes it writes are
+                      the payload's, and with art uploaded it places every token and sets the PCs' default tokens
 """
 import copy
 import json
@@ -20,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -78,6 +83,28 @@ class TestMarkdown(unittest.TestCase):
         self.assertIn('<td>1</td>', h)
         self.assertIn('<blockquote>\n<p>q</p>\n</blockquote>', h)
 
+    def test_links_are_escaped(self):
+        """A link's URL is an attribute value: quotes are escaped, and only web, mail and relative links are made."""
+        self.assertIn('<a href="a&quot;onmouseover=&quot;x">x</a>', mdhtml.markdown('[x](a"onmouseover="x)'))
+        self.assertIn('<a href="https://example.com/?a=1&amp;b=2">site</a>', mdhtml.markdown('[site](https://example.com/?a=1&b=2)'))
+        self.assertIn('<a href="#top">up</a>', mdhtml.markdown('[up](#top)'))
+        self.assertIn('<a href="mailto:gm@example.com"><strong>mail</strong></a>', mdhtml.markdown('[**mail**](mailto:gm@example.com)'))
+        for bad in ('[x](javascript:alert)', '[x](JavaScript:alert)', '[x](data:text/html,hi)', '[x](vbscript:y)'):
+            h = mdhtml.markdown(bad)
+            self.assertNotIn('<a ', h, bad)
+            self.assertEqual(h, '<p>%s</p>' % bad, bad)
+
+    def test_code_spans_are_literal(self):
+        h = mdhtml.markdown('`**not bold** [x](y) <b>` and **bold**')
+        self.assertEqual(h, '<p><code>**not bold** [x](y) &lt;b&gt;</code> and <strong>bold</strong></p>')
+        self.assertEqual(mdhtml.markdown('a\x00b'), '<p>a\ufffdb</p>')       # NUL is never markup (CommonMark: U+FFFD)
+
+    def test_list_type_change_starts_a_new_list(self):
+        self.assertEqual(mdhtml.markdown('1. one\n2. two\n- three'),
+                         '<ol>\n<li>one</li>\n<li>two</li>\n</ol>\n<ul>\n<li>three</li>\n</ul>')
+        self.assertEqual(mdhtml.markdown('- a\n  1. x\n  - y'),
+                         '<ul>\n<li>a\n<ol>\n<li>x</li>\n</ol>\n<ul>\n<li>y</li>\n</ul>\n</li>\n</ul>')
+
     def test_deterministic(self):
         md = open(os.path.join(SAMPLE, 'adventure.md'), encoding='utf-8').read()
         self.assertEqual(mdhtml.markdown(md), mdhtml.markdown(md))
@@ -106,6 +133,16 @@ class TestEdits(unittest.TestCase):
         edits = P.plan_edits(old, old.replace('DC 15', 'DC 13'))
         self.assertEqual(len(edits), 1)
         self.assertLess(len(edits[0]['old']), 60)
+
+
+class TestCli(unittest.TestCase):
+    def test_option_without_its_value(self):
+        import io
+        import kit
+        err = io.StringIO()
+        with unittest.mock.patch('sys.stderr', err):
+            self.assertEqual(kit.main(['kit.py', 'plan', SAMPLE, '--state']), 2)
+        self.assertIn('--state needs a value', err.getvalue())
 
 
 class TestSampleEndToEnd(unittest.TestCase):
@@ -271,6 +308,37 @@ class TestPlants(unittest.TestCase):
         P.simulate(plan, store)
         self.assertEqual((store.state['characters'][CORLA]['avatar'], placed(store.state, CORLA)['imgsrc']), (UPLOADED, UPLOADED))
 
+    def test_tokens_in_the_report(self):
+        """The apply reports what it did to each avatar and default token: Corla's default token goes from 24 to 27 HP."""
+        rep = P.simulate(self.plan, P.FakeStore(self.state))
+        tok = {r['character']: r for r in rep['tokens']}
+        self.assertEqual(tok[CORLA]['defaulttoken'], 'applied')
+        self.assertEqual({r['defaulttoken'] for n, r in tok.items() if n != CORLA}, {None})
+        rep = P.simulate(self.plan, P.FakeStore(self.state), dry=True)
+        self.assertEqual(next(r for r in rep['tokens'] if r['character'] == CORLA)['defaulttoken'], 'would apply')
+
+    def test_plant_stale_token(self):
+        """Plant 9: a default token or an avatar changed in the campaign after the dry run. The apply leaves it alone (STALE)."""
+        drifted = copy.deepcopy(self.state)
+        drifted['characters'][CORLA]['defaulttoken']['bar2_value'] = 17
+        store = P.FakeStore(drifted)
+        rep = P.simulate(self.plan, store)
+        r = next(r for r in rep['tokens'] if r['character'] == CORLA)
+        self.assertEqual(r['defaulttoken'], 'STALE')
+        self.assertIn(r, P.bad(rep))
+        self.assertEqual(store.state['characters'][CORLA]['defaulttoken'], drifted['characters'][CORLA]['defaulttoken'])
+        # an avatar someone picked in Roll20 after the dry run
+        payload = copy.deepcopy(self.payload)
+        next(c for c in payload['characters'] if c['name'] == CORLA)['image'] = UPLOADED
+        bare = without_art(self.state)
+        plan = P.make_plan(payload, bare)
+        picked = copy.deepcopy(bare)
+        picked['characters'][CORLA]['avatar'] = 'https://files.d20.io/images/2/other/max.png?2'
+        store = P.FakeStore(picked)
+        rep = P.simulate(plan, store)
+        self.assertEqual(next(r for r in rep['tokens'] if r['character'] == CORLA)['avatar'], 'STALE')
+        self.assertEqual(store.state['characters'][CORLA]['avatar'], picked['characters'][CORLA]['avatar'])
+
     def test_plant_unreadable_campaign(self):
         """Plant 5: the campaign's texts can't be read. The apply stops with an error and writes nothing."""
         store = P.FakeStore(self.state, unreadable=True)
@@ -359,6 +427,8 @@ class TestApplyJs(unittest.TestCase):
             for cmd, obj in (('snapshot', self.payload), ('apply', self.plan)):
                 out = self.run_js(cmd, obj, self.state, how)
                 self.assertIn("can't read the notes of", out['error'] or '', (how, cmd))
+                if how == '--no-reader':
+                    self.assertIn('_getLatestBlob', out['error'], cmd)      # the reason names what the editor lacks
                 self.assertEqual(held(out['state']), held(self.state), (how, cmd))
         # a read that fails after the texts are read and checked (the default tokens come later) still writes nothing
         out = self.run_js('apply', self.plan, self.state, '--unreadable', 'defaulttoken')
@@ -380,6 +450,30 @@ class TestApplyJs(unittest.TestCase):
                     want = plain['state'][kind][name][field]
                     self.assertEqual(v[field] if name in changed else P.decode_stored(v[field]), want, (how, name))
 
+    def test_tokens_agree_with_python(self):
+        for st in (self.state, self.stale_token()):
+            out = self.run_js('apply', self.plan, st)
+            self.assertIsNone(out['error'])
+            store = P.FakeStore(st)
+            self.assertEqual(out['report']['tokens'], P.simulate(self.plan, store)['tokens'])
+            self.assertEqual(out['state']['characters'], store.state['characters'])
+        out = self.run_js('apply', self.plan, self.stale_token())
+        self.assertEqual(next(r for r in out['report']['tokens'] if r['character'] == CORLA)['defaulttoken'], 'STALE')
+        self.assertEqual(out['state']['characters'][CORLA]['defaulttoken']['bar1_max'], 24)          # untouched
+
+    def stale_token(self):
+        st = copy.deepcopy(self.state)
+        st['characters'][CORLA]['defaulttoken']['bar2_value'] = 17
+        return st
+
+    def test_read_that_never_answers(self):
+        """A read whose callback never fires stops the run with an error after the read timeout, nothing written."""
+        for cmd, obj in (('snapshot', self.payload), ('apply', self.plan)):
+            out = self.run_js(cmd, obj, self.state, '--silent', 'bio')
+            self.assertIn("can't read the bio of", out['error'] or '', cmd)
+            self.assertIn('no answer', out['error'] or '', cmd)
+            self.assertEqual(held(out['state']), held(self.state), cmd)
+
     def test_art_not_uploaded(self):
         bare = without_art(self.state)
         out = self.run_js('apply', P.make_plan(self.payload, bare), bare)
@@ -400,6 +494,59 @@ class TestApplyJs(unittest.TestCase):
         out = self.run_js('apply', plan, self.state, '--campaign', '4242')
         self.assertIsNone(out['error'])
         self.assertEqual(sum(x['status'] == 'applied' for x in out['report']['items']), 3)
+
+@unittest.skipUnless(NODE, 'Node is not installed: the builder Mod script runs only in Roll20 here')
+class TestBuilderJs(unittest.TestCase):
+    """The builder Mod script itself, in Node against a fake Mod sandbox."""
+    def setUp(self):
+        self.tmp, self.folder, self.m, self.payload, self.state, self.plan = sample_copy()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def build(self, *commands):
+        r = subprocess.run([NODE, os.path.join(HERE, 'build_js_harness.js'), os.path.join(self.m.out, 'mill_build.js')] + list(commands),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_bios_agree_with_the_payload(self):
+        """Every bio the builder writes, on build and on refresh, is the payload's: the plan and verify compare against it."""
+        for cmds in (('!mill-build',), ('!mill-build', '!mill-refresh')):
+            out = self.build(*cmds)
+            bios = {o['props']['name']: o['props']['bio'] for o in out['objects'] if o['type'] == 'character'}
+            self.assertEqual(bios, {c['name']: c['bio'] for c in self.payload['characters']}, cmds)
+            notes = {o['props']['name']: o['props']['notes'] for o in out['objects'] if o['type'] == 'handout'}
+            self.assertEqual(notes, {h['name']: h['notes'] for h in self.payload['handouts']}, cmds)
+
+    def test_tokens_with_art_uploaded(self):
+        """With the art uploaded: the map, the PCs' tokens and default tokens, the wisps on the GM layer and Odo."""
+        path = os.path.join(self.folder, 'module.json')
+        cfg = P.load(path)
+        cfg['images'] = {k: '%d/%s/thumb.png?1' % (i + 1, k) for i, k in enumerate(cfg['images'])}
+        P.save(path, cfg)
+        payload = Module(self.folder).build()
+        out = self.build('!mill-build')
+        self.assertNotIn('not uploaded', ' '.join(out['chat']))
+        chars = {o['id']: o['props'] for o in out['objects'] if o['type'] == 'character'}
+        graphics = [o['props'] for o in out['objects'] if o['type'] == 'graphic']
+        by_char = {c['name']: c for c in payload['characters']}
+        self.assertEqual([g['layer'] for g in graphics if g['layer'] == 'map'], ['map'])
+        for c in chars.values():
+            self.assertEqual(c['avatar'], by_char[c['name']]['image'], c['name'])
+        tokens = [(chars[g['represents']]['name'], g['layer']) for g in graphics if g.get('represents')]
+        pcs = [c['name'] for c in payload['characters'] if c['pc']]
+        self.assertEqual(sorted(tokens), sorted([(n, 'objects') for n in pcs] + [('Lantern Wisp', 'gmlayer')] * 3 + [('Odo Brannock', 'objects')]))
+        for g in graphics:
+            if g.get('represents'):
+                c = by_char[chars[g['represents']]['name']]
+                self.assertEqual((g['imgsrc'], g['bar1_value'], g['bar1_max'], g['bar2_value']), (c['image'], c['hp'], c['hp'], c['ac']))
+        for c in chars.values():
+            dt = c.get('defaulttoken')
+            self.assertEqual(dt is not None, c['name'] in pcs, c['name'])
+            if dt:
+                self.assertFalse(P.differs(dt, P.bars(by_char[c['name']])), c['name'])
+
 
 if __name__ == '__main__':
     unittest.main()

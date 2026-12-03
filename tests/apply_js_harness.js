@@ -1,11 +1,12 @@
 // Runs js/apply.js against a fake campaign built from a state file, the way the browser would, and prints what happened.
-//   node tests/apply_js_harness.js apply PLAN.json STATE.json [--dry] [--mangle] [--encoded HOW] [--unreadable [KEY] | --no-reader] [--campaign N]
-//   node tests/apply_js_harness.js snapshot PAYLOAD.json STATE.json [--encoded HOW] [--unreadable | --no-reader] [--campaign N]
+//   node tests/apply_js_harness.js apply PLAN.json STATE.json [--dry] [--mangle] [--encoded HOW] [--unreadable [KEY] | --no-reader | --silent KEY] [--campaign N]
+//   node tests/apply_js_harness.js snapshot PAYLOAD.json STATE.json [--encoded HOW] [--unreadable | --no-reader | --silent KEY] [--campaign N]
 // Prints JSON: {report or snapshot, error, state}, where state is the fake campaign afterwards, in the kit's state-file
 // format, and error is the message if the run stopped (with state showing what, if anything, it wrote first).
 //   --dry         kitApply.run(plan, {dry: true})
 //   --mangle      the campaign changes what it is given (as a sanitizing store might): every <strong> becomes <b>
 //   --unreadable  the editor's blob reader throws (only for blob KEY, if given, e.g. defaulttoken); --no-reader  it has none
+//   --silent KEY  the editor's blob reader never answers for blob KEY (its callback never fires); reads time out at 0.1 s
 //   --campaign N  this page is campaign N (otherwise its campaign number can't be read)
 //   --encoded HOW the notes and bios are stored URL-encoded, as a Mod script leaves them: HOW is escape or uri
 //                 (encodeURIComponent). What apply.js writes is stored plain, as the editor stores it.
@@ -20,6 +21,7 @@ const file = JSON.parse(fs.readFileSync(filePath, 'utf8'));
 const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
 const value = (f) => { const v = flags[flags.indexOf(f) + 1]; return flag(f) && v && !v.startsWith('--') ? v : null; };
 const unreadable = flag('--unreadable') && (value('--unreadable') || true);    // true: every blob; a key: that blob only
+const silent = value('--silent');
 const encode = { escape, uri: encodeURIComponent }[value('--encoded')] || ((t) => t);
 const mangle = flag('--mangle') ? (t) => t.split('<strong>').join('<b>').split('</strong>').join('</b>') : null;
 
@@ -30,7 +32,7 @@ function model(id, attrs, blobs) {
     save(o) { Object.assign(this.attrs, o); },
     _getLatestBlob(k, cb) {
       if (unreadable === true || unreadable === k) throw new Error('the blob store is unreachable');
-      setTimeout(() => cb(this.blobs[k]), 0);
+      if (k !== silent) setTimeout(() => cb(this.blobs[k]), 0);
     },
     updateBlobs(o) { for (const k of Object.keys(o)) this.blobs[k] = (mangle && k !== 'defaulttoken') ? mangle(o[k]) : o[k]; },
   };
@@ -51,7 +53,7 @@ const window = { Campaign: { handouts: { models: handouts }, characters: { model
 const campaign = value('--campaign');
 if (campaign) window.campaign_id = campaign;
 
-const ctx = vm.createContext({ window, console: { log: () => {} }, setTimeout, crypto: globalThis.crypto, TextEncoder });
+const ctx = vm.createContext({ window, console: { log: () => {} }, setTimeout, clearTimeout, crypto: globalThis.crypto, TextEncoder });
 vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'js', 'apply.js'), 'utf8'), ctx);
 
 function after() {
@@ -67,7 +69,7 @@ function after() {
   return out;
 }
 
-const job = cmd === 'snapshot' ? window.kitApply.snapshot(file, { download: false })
-  : window.kitApply.run(file, { readbackDelay: 0, dry: flag('--dry') });
+const job = cmd === 'snapshot' ? window.kitApply.snapshot(file, { download: false, readTimeout: 100 })
+  : window.kitApply.run(file, { readbackDelay: 0, readTimeout: 100, dry: flag('--dry') });
 job.then((r) => ({ [cmd === 'snapshot' ? 'snapshot' : 'report']: r, error: null }), (e) => ({ error: String(e && e.message || e) }))
   .then((o) => process.stdout.write(JSON.stringify({ ...o, state: after() })));

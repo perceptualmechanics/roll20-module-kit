@@ -11,8 +11,8 @@ The flow (every step but the apply runs offline):
                before any write, so a read that fails stops the run with nothing written. Then it checks each item's
                live hash is the plan's old hash (else STALE: the campaign changed since the dry run), applies the
                replacements (each `old` must appear exactly once, else REFUSED), checks the result has the new hash, writes
-               it, reads it back and hashes it again (MISMATCH if what landed is not what was sent). A placed token the
-               plan lists changes only if it still holds the plan's old values (else STALE).
+               it, reads it back and hashes it again (MISMATCH if what landed is not what was sent). An avatar, default
+               token or placed token the plan lists changes only if it still holds the plan's old values (else STALE).
   verify       a fresh state.json against the payload: every item's stored hash is the payload's.
 
 Text is compared and hashed exactly as stored (SHA-256 of the UTF-8 text).
@@ -30,6 +30,7 @@ EMPTY = sha256_text('')
 MERGE = 24      # replacements closer than this many characters are merged into one
 STEP = 12       # context grows this many characters a side until the `old` is unique
 MIN_OLD = 16    # and is at least this long, so a person reading the plan can see where it lands
+BAD = ('STALE', 'REFUSED', 'MISMATCH', 'MISSING')
 PLACED = ('bar1_max', 'bar2_value', 'imgsrc')   # what the apply may set on a placed token: its current HP (bar1_value)
                                                 # belongs to the game being played
 
@@ -168,7 +169,6 @@ def placed_bars(c):
 
 def img_id(u):
     """An avatar is the same picture at any size (max/med/thumb): only a different image is a change (lifted)."""
-    import re
     u = re.sub(r'/(max|med|thumb|original)\.(webp|png|jpg|jpeg|gif)', r'/*.\2', str(u or ''))
     return re.sub(r'\?.*$', '', u)
 
@@ -194,11 +194,14 @@ def make_plan(payload, state):
     for c in payload['characters']:
         ch = state.get('characters', {}).get(c['name'])
         art = uploaded(c['image'])
-        t = {'character': c['name'], 'image': c['image'] if art else None, 'bars': bars(c), 'avatar': None, 'defaulttoken': None}
+        t = {'character': c['name'], 'image': c['image'] if art else None, 'bars': bars(c), 'avatar': None, 'defaulttoken': None,
+             'old': None}
         if ch is not None:
             t['avatar'] = img_id(ch.get('avatar')) != img_id(c['image']) if art else 'art not uploaded'
             dt = ch.get('defaulttoken')
-            t['defaulttoken'] = 'none set' if not dt else differs(dt, bars(c))
+            t['defaulttoken'] = 'none set' if not dt else differs(dt, t['bars'])
+            # what the apply must still find before it changes either: the campaign as the dry run saw it
+            t['old'] = {'avatar': ch.get('avatar') or '', 'defaulttoken': {k: dt.get(k) for k in t['bars']} if dt else None}
         plan['tokens'].append(t)
     chars = {c['name']: c for c in payload['characters']}
     for tok in state.get('placed', []):
@@ -236,9 +239,15 @@ def describe(plan, payload, state, diff_lines=24):
         if len(d) > diff_lines:
             out.append('           ... %d more diff lines' % (len(d) - diff_lines))
     for t in plan['tokens']:
-        what = [k for k in ('avatar', 'defaulttoken') if t[k] is True] + (['default token: none set'] if t['defaulttoken'] == 'none set' else [])
+        what = ["avatar to the payload's image"] if t['avatar'] is True else []
+        if t['defaulttoken'] is True:
+            old = t['old']['defaulttoken']
+            what.append('default token ' + ', '.join('%s %s -> %s' % (k, old.get(k), v) for k, v in t['bars'].items()
+                                                     if differs({k: old.get(k)}, {k: v})))
+        elif t['defaulttoken'] == 'none set':
+            what.append('default token: none set')
         if what:
-            out.append('TOKEN    %s: %s (HP %s, AC %s)' % (t['character'], ', '.join(what), t['bars']['bar1_value'], t['bars']['bar2_value']))
+            out.append('TOKEN    %s: %s' % (t['character'], '; '.join(what)))
         if t['avatar'] == 'art not uploaded':
             out.append('ART      %s: art not uploaded: avatar and token images left as is' % t['character'])
     moves = [p for p in plan.get('placed', []) if p['status'] == 'change']
@@ -302,7 +311,7 @@ class FakeStore:
 
     def write(self, kind, name, field, text):
         coll = self.state['handouts' if kind == 'handout' else 'characters']
-        coll[name][field] = self.mangle(text) if self.mangle else text
+        coll[name][field] = self.mangle(text) if self.mangle and field != 'defaulttoken' else text
 
 
 def simulate(plan, store, dry=False):
@@ -310,7 +319,8 @@ def simulate(plan, store, dry=False):
     report = {'dry': dry, 'items': [], 'tokens': [], 'placed': []}
     texts = [(it, store.read(it['kind'], it['name'], it['field'])) for it in plan['items']]
     chars = [(t, store.character(t['character'])) for t in plan['tokens']]
-    dts = {t['character']: store.read('character', t['character'], 'defaulttoken') for t, ch in chars if ch is not None}
+    dts = {t['character']: store.read('character', t['character'], 'defaulttoken') for t, ch in chars
+           if ch is not None and t['defaulttoken'] is True}
     moves = [(p, store.token(p['id'])) for p in plan.get('placed', []) if p['status'] == 'change']
 
     text_writes, token_writes, placed_writes = [], [], []
@@ -337,17 +347,35 @@ def simulate(plan, store, dry=False):
             else:
                 text_writes.append((r, it, text))
     for t, ch in chars:
-        if ch is None:
+        if t['old'] is None:                        # not in the campaign at the dry run: its bio is reported MISSING
             continue
-        r = {'character': t['character'], 'avatar': False, 'defaulttoken': False}
+        # a plan's label ('art not uploaded', 'none set') is reported as it is; False, nothing to change, as None
+        r = {'character': t['character'], **{k: t[k] if isinstance(t[k], str) else None for k in ('avatar', 'defaulttoken')}}
         report['tokens'].append(r)
-        if t['image'] and img_id(ch.get('avatar')) != img_id(t['image']):
-            r['avatar'] = True
-            token_writes.append(lambda ch=ch, t=t: ch.update(avatar=t['image']))
-        dt = dts[t['character']]
-        if dt and differs(dt, t['bars']):
-            r['defaulttoken'] = True
-            token_writes.append(lambda dt=dt, t=t: dt.update(t['bars']))
+        if t['avatar'] is True:
+            live = ch and ch.get('avatar')
+            if ch is None:
+                r['avatar'] = 'MISSING'
+            elif img_id(live) == img_id(t['image']):
+                r['avatar'] = 'already'
+            elif img_id(live) != img_id(t['old']['avatar']):
+                r['avatar'] = 'STALE'
+            elif dry:
+                r['avatar'] = 'would apply'
+            else:
+                token_writes.append((r, 'avatar', ch, t))
+        if t['defaulttoken'] is True:
+            dt = dts.get(t['character'])
+            if not dt:
+                r['defaulttoken'] = 'MISSING'
+            elif not differs(dt, t['bars']):
+                r['defaulttoken'] = 'already'
+            elif differs(dt, t['old']['defaulttoken']):
+                r['defaulttoken'] = 'STALE'
+            elif dry:
+                r['defaulttoken'] = 'would apply'
+            else:
+                token_writes.append((r, 'defaulttoken', ch, t))
     for p, g in moves:
         r = {'page': p['page'], 'id': p['id'], 'character': p['character']}
         report['placed'].append(r)
@@ -367,8 +395,11 @@ def simulate(plan, store, dry=False):
     if not dry:
         for r, it, text in text_writes:
             store.write(it['kind'], it['name'], it['field'], text)
-        for w in token_writes:
-            w()
+        for r, k, ch, t in token_writes:
+            if k == 'avatar':
+                ch['avatar'] = t['image']
+            else:
+                store.write('character', t['character'], 'defaulttoken', dict(dts[t['character']], **t['bars']))
         for r, g, p in placed_writes:
             g.update(p['new'])
         for r, it, text in text_writes:
@@ -377,6 +408,11 @@ def simulate(plan, store, dry=False):
             r['status'] = 'applied' if back == it['new_hash'] else 'MISMATCH'
             if r['status'] == 'MISMATCH':
                 r['why'] = 'read back %s after writing %s: the store changed what it was given' % (back[:12], it['new_hash'][:12])
+        for r, k, ch, t in token_writes:
+            if k == 'avatar':
+                r[k] = 'applied' if img_id(ch.get('avatar')) == img_id(t['image']) else 'MISMATCH'
+            else:
+                r[k] = 'MISMATCH' if differs(store.read('character', t['character'], 'defaulttoken'), t['bars']) else 'applied'
         for r, g, p in placed_writes:
             r['status'] = 'MISMATCH' if differs({k: g.get(k) for k in p['new']}, p['new']) else 'applied'
     return report
@@ -387,8 +423,9 @@ def report_text(report):
     for r in report['items']:
         out.append('  %-11s %s "%s"%s' % (r['status'], r['kind'], r['name'], ('  ' + r['why']) if r.get('why') else ''))
     for t in report['tokens']:
-        if t['avatar'] or t['defaulttoken']:
-            out.append('  %-11s %s: %s' % ('token', t['character'], ', '.join(k for k in ('avatar', 'defaulttoken') if t[k])))
+        for k, label in (('avatar', 'avatar'), ('defaulttoken', 'default token')):
+            if t[k]:
+                out.append('  %-11s %s of "%s"' % (t[k], label, t['character']))
     for p in report.get('placed', []):
         out.append('  %-11s placed %s on "%s" (token %s)%s' % (p['status'], p['character'], p['page'], p['id'],
                                                              ('  ' + p['why']) if p.get('why') else ''))
@@ -396,7 +433,8 @@ def report_text(report):
 
 
 def bad(report):
-    return [r for r in report['items'] + report.get('placed', []) if r['status'] in ('STALE', 'REFUSED', 'MISMATCH', 'MISSING')]
+    return ([r for r in report['items'] + report.get('placed', []) if r['status'] in BAD]
+            + [t for t in report['tokens'] if t['avatar'] in BAD or t['defaulttoken'] in BAD])
 
 
 # ---------- verify ----------
@@ -417,6 +455,8 @@ def verify(payload, state):
         ch = state.get('characters', {}).get(c['name'])
         if ch is None:
             continue
+        if uploaded(c['image']) and img_id(ch.get('avatar')) != img_id(c['image']):
+            rows.append(('MISMATCH', 'avatar "%s"' % c['name'], "not the payload's image"))
         dt = ch.get('defaulttoken')
         if dt and differs(dt, bars(c)):
             rows.append(('MISMATCH', 'token "%s"' % c['name'], 'default token bars or image differ from the payload'))

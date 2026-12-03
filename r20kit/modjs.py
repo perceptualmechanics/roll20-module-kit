@@ -19,7 +19,6 @@ BUILD = r"""
   const chars = {};
   const one = (type, name) => findObjs({ _type: type, name: name })[0];
   const gm = (h) => sendChat(TITLE, '/w gm ' + h);
-  const npcBio = (n) => '<p><b>AC ' + n.ac + ', HP ' + n.hp + '</b></p><p>' + n.note + '</p>' + NOTE;
   const notUploaded = [];
   const img = (key) => { const u = IMG[key]; if (!uploaded(u) && notUploaded.indexOf(key) < 0) notUploaded.push(key); return u; };
   const getChar = (key) => {
@@ -30,7 +29,7 @@ BUILD = r"""
       const props = { name: n.name, inplayerjournals: '', controlledby: '' };
       if (uploaded(img(n.image))) props.avatar = IMG[n.image];
       ch = createObj('character', props);
-      ch.set('bio', npcBio(n));
+      ch.set('bio', n.bio);
     }
     chars[key] = ch; return ch;
   };
@@ -51,7 +50,7 @@ BUILD = r"""
     const n = [];
     HANDOUTS.forEach(h => { const o = one('handout', h.name); if (o) { o.set('notes', h.notes); n.push(h.name); } });
     PCS.forEach(c => { const ch = one('character', c.name); if (ch) { ch.set('bio', c.bio); n.push(c.token); } });
-    Object.keys(NPC).forEach(k => { const x = NPC[k], ch = one('character', x.name); if (ch) { ch.set('bio', npcBio(x)); n.push(x.name); } });
+    Object.keys(NPC).forEach(k => { const x = NPC[k], ch = one('character', x.name); if (ch) { ch.set('bio', x.bio); n.push(x.name); } });
     gm('Refreshed: ' + (n.join(', ') || 'nothing (build first)'));
   });
 
